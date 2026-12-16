@@ -1,5 +1,5 @@
 // Freebuff 反代插件装配。index 只做接线，协议细节在 src/。
-// 无 tool / MCP 工具导出；签到与积分只读汇总在 usage/checkin/panel。
+// 无 tool / MCP 工具导出；签到与积分只读汇总在 usage/checkin。
 import { createRequire } from "node:module"
 import {
   PROVIDER, PROVIDER_NAME, BASE, ICON, SDK,

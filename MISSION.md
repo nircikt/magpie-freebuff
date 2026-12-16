@@ -23,7 +23,7 @@
 
 ## DECISIONS
 - D1：仓库名 `nircikt/magpie-freebuff`，provider id `freebuff`。
-- D2：不导出 `tool`；签到/积分自动化放在 provider 生命周期、`usage()` 与本机 panel 中。
+- D2：不导出 `tool`；签到/积分自动化放在 provider 生命周期与 `usage()` 中，不提供本机 panel。
 - D3：以 `magpie-freepi` + `magpie-crowllm` 生产源码为主模板，生产模板为契约骨架。
 
 ## DEAD_ENDS

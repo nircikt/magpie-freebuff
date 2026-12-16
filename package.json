@@ -1,6 +1,6 @@
 {
   "name": "magpie-freebuff",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Freebuff reverse-proxy provider for magpie: full model catalog, session relay, quota, check-in and rewards automation. No MCP tools.",
   "type": "module",
   "main": "./index.mjs",
@@ -17,7 +17,6 @@
     "scripts/check.mjs",
     "tests",
     "docs",
-    "page",
     "README.md",
     "CHANGELOG.md"
   ],
@@ -33,11 +32,6 @@
       "freebuff": { "id": "freebuff", "name": "Freebuff", "website": "https://freebuff.com" }
     },
     "maxConcurrency": 1,
-    "page": {
-      "title": "Freebuff",
-      "file": "page/index.html",
-      "titles": { "zh": "Freebuff 模型与任务" }
-    },
     "permissions": ["usage:summary", "providers:list"]
   },
   "scripts": { "test": "node --test tests/*.test.mjs", "check": "node scripts/check.mjs" }

@@ -37,4 +37,3 @@ Release gate: `node scripts/verify-release.mjs <repoDir> <tag> [spec substring]`
 - `src/catalog.mjs` dynamic catalog cache with static fallback
 - `src/tasks.mjs` read-only streak / earn summary
 - `src/errors.mjs` error layering
-- `page/` local panel

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.3
+
+- 移除 magpie 侧边栏的 Freebuff 本地面板入口与 `page/` 资源；插件只保留 provider、额度、签到与积分自动化。
+
 ## 1.0.2
 
 - 登录/会话验证请求在宿主 fetch 因代理/TLS 失败时回退到运行时 fetch（取消除外）。
@@ -11,7 +15,10 @@
 
 ## 1.0.0
 
-- 初始发布：Freebuff 反代 provider，23 主模型 + 6 fbc 路由。
-- 浏览器 CLI / 工作区 / Cookie 登录；会话准入与 instanceId 复用。
-- 额度读取、只读签到/积分汇总、本机面板。
-- 无 tool / MCP 导出；完整测试与自检。
+- 首版：Freebuff OpenAI-compatible 反代 provider、29 模型静态目录、倍率与能力标注。
+- QQ / Discord / GitHub / Google / Apple / 邮箱多方式登录入口（宿主 OAuth 流程）。
+- 设备码登录、粘贴 Cookie / Session token 登录、会话校验与自动刷新。
+- chat 与 responses 请求反代、SSE 分帧、压缩请求体、去重与账号锁。
+- admission 会话准入、instanceId 复用、wallet spend limit 与自动重入。
+- 额度读取、只读签到/积分汇总。
+- 无 MCP 工具导出；`_internal` 自测面与七项发布门。

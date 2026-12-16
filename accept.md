@@ -9,7 +9,7 @@
 | 1 | 工作区、MISSION、accept、环境探针 | `magpie --version; gh auth status; git -C magpie-freebuff status --short` | 版本输出、gh 登录 nircikt、目录可写 | exit=0 |
 | 2 | Freebuff 协议文档 | `node --check` 不适用；人工核对 `docs/frebuff-protocol.md` 必填字段 | 认证/聊天/额度/签到/积分端点与字段齐全 | 章节齐全 |
 | 3 | 插件骨架与全模型目录 | `node scripts/check.mjs; node --test tests/*.test.mjs` | 全部 exit=0 | exit=0 |
-| 4 | 反代、额度、自动化与面板 | `node --test tests/*.test.mjs` | 全部 exit=0 | exit=0 |
+| 4 | 反代、额度与自动化 | `node --test tests/*.test.mjs` | 全部 exit=0 | exit=0 |
 | 5 | 发布与装机 | `node scripts/verify-release.mjs . vX.Y.Z github:nircikt/magpie-freebuff#<sha>` | exit=0 | exit=0 |
 
 ## 总验收（发布后执行）
