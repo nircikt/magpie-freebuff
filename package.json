@@ -1,0 +1,44 @@
+{
+  "name": "magpie-freebuff",
+  "version": "1.0.0",
+  "description": "Freebuff reverse-proxy provider for magpie: full model catalog, session relay, quota, check-in and rewards automation. No MCP tools.",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": "./index.mjs",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nircikt/magpie-freebuff.git"
+  },
+  "engines": { "node": "^22.19.0 || >=24.0.0" },
+  "files": [
+    "index.mjs",
+    "src",
+    "scripts/check.mjs",
+    "tests",
+    "docs",
+    "page",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "keywords": ["magpie", "magpie-plugin", "opencode", "opencode-auth", "provider", "freebuff", "reverse-proxy"],
+  "magpie": {
+    "name": "Freebuff",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4Ij48cmVjdCB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgcng9IjI4IiBmaWxsPSIjNmRhMzRkIi8+PHBhdGggZD0iTTQyIDI2aDMyYzE3IDAgMjcgOSAyNyAyNCAwIDEwLTUgMTctMTQgMjEgMTIgMyAxOSAxMiAxOSAyNSAwIDE4LTEyIDI4LTMzIDI4SDQyVjI2em0yNiAzOWM5IDAgMTQtNCAxNC0xMnMtNS0xMS0xNC0xMUg2MnYyM2g2em0yIDQxYzEwIDAgMTYtNSAxNi0xNHMtNi0xMy0xNi0xM0g2MnYyN2g4eiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg==",
+    "summary": {
+      "en": "Freebuff provider with full model catalog, quota, check-in and rewards automation.",
+      "zh": "Freebuff 反代插件：全模型、倍率、额度、签到与积分任务自动化。"
+    },
+    "providers": {
+      "freebuff": { "id": "freebuff", "name": "Freebuff", "website": "https://freebuff.com" }
+    },
+    "maxConcurrency": 1,
+    "page": {
+      "title": "Freebuff",
+      "file": "page/index.html",
+      "titles": { "zh": "Freebuff 模型与任务" }
+    },
+    "permissions": ["usage:summary", "providers:list"]
+  },
+  "scripts": { "test": "node --test tests/*.test.mjs", "check": "node scripts/check.mjs" }
+}

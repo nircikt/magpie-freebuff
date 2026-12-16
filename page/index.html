@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Freebuff 模型与任务</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="_magpie/bridge.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="head">
+    <div>
+      <h1>Freebuff</h1>
+      <p class="sub">全模型目录 · 倍率 · 额度 · 自动任务</p>
+    </div>
+    <span id="providerState" class="pill">读取中…</span>
+  </header>
+
+  <section class="cards">
+    <article class="card">
+      <h2>今日用量</h2>
+      <div id="usage" class="kv"><span class="muted">读取中…</span></div>
+    </article>
+    <article class="card">
+      <h2>自动任务</h2>
+      <ul class="tasks">
+        <li><b>每日连击</b><span>只读展示 streak 与 bonus，10 分钟节流，不自动写</span></li>
+        <li><b>积分任务</b><span>只读汇总 open / held，60 秒节流；问卷与 earn chat 需手动触发</span></li>
+        <li><b>会话准入</b><span>chat 前自动 admission 并复用 instanceId，避免重复购买会话</span></li>
+      </ul>
+    </article>
+  </section>
+
+  <section class="card">
+    <div class="tableHead">
+      <h2>模型与倍率</h2>
+      <input id="filter" type="search" placeholder="过滤模型 ID / 名称" autocomplete="off">
+    </div>
+    <div class="tableWrap">
+      <table>
+        <thead><tr><th>模型</th><th>ID</th><th>价格</th><th>倍率</th><th>能力</th></tr></thead>
+        <tbody id="models"></tbody>
+      </table>
+    </div>
+    <p class="note">价格单位 Freebucks，1 小时 = 5 Freebucks。未知价格以服务端钱包为准；标为 free 的路由不扣免费额度。</p>
+  </section>
+</body>
+</html>

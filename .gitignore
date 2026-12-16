@@ -1,0 +1,9 @@
+node_modules/
+.tmp-protocol/
+tmp/
+temp/
+scratch/
+coverage/
+dist/
+*.log
+.DS_Store
