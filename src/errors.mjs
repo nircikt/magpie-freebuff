@@ -55,7 +55,7 @@ export function errorResponse(status, code, message, headers = {}) {
 
 // 厂商"模型级"错误码白名单 —— 命中即 404，只搁置该模型，绝不动账号
 // ⚠ model_requires_credits 不在此列：它是额度/积分不足，要走下面的 CREDIT→429 换号（freepi relay 实测）
-const MODEL_ONLY = /model_not_found|model_unavailable|not_entitled|model_not_support|unsupported_model|模型不存在|模型不支持|无权限.*模型/i
+const MODEL_ONLY = /model_not_found|model_unavailable|not_entitled|model_not_support|unsupported_model|freebuff_model_retired|模型不存在|模型不支持|无权限.*模型/i
 // 真正的"账号级认证失败"码 —— 必须是精确码，且通常来自认证端点
 const AUTH_FAIL = /invalid_token|invalid_grant|unauthorized|authentication_failed|token已失效|登录已过期/i
 // 欠费/额度 —— 转成 429 + retry-after，让宿主换号，文案含 creditWords+brokeWords
@@ -66,8 +66,21 @@ const CREDIT = /insufficient_(?:balance|credit|quota|funds)|quota_exceeded|rate_
 // 先模型级、后账号级、再额度、最后服务端错误
 // opts.retryAfter：上游 Retry-After 头经 retryAfterSeconds() 归一后的秒数（O9）；缺省回退 60
 export function asApiError(status, payload, { retryAfter } = {}) {
-  const code = String(payload?.code ?? payload?.error?.code ?? payload?.error_code ?? "")
-  const msg = String(payload?.message ?? payload?.error?.message ?? payload?.error_msg ?? "")
+  const rawError = payload?.error
+  const code = String(
+    payload?.code ??
+    (typeof rawError === "string" ? rawError : rawError?.code) ??
+    payload?.error_code ??
+    payload?.status ??
+    ""
+  )
+  const msg = String(
+    payload?.message ??
+    (typeof rawError === "string" ? "" : rawError?.message) ??
+    payload?.error_msg ??
+    payload?.availableHours ??
+    ""
+  )
 
   if (MODEL_ONLY.test(code) || MODEL_ONLY.test(msg))
     return new ApiError(404, CODES.modelUnavailable, msg || "模型不可用")

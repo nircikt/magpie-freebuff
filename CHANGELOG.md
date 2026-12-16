@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4
+
+- 错误映射保留上游字符串 `error` / `status` / `availableHours` 诊断，不再丢成“请求失败”；`freebuff_model_retired` 归为模型不可用。
+
 ## 1.0.3
 
 - 移除 magpie 侧边栏的 Freebuff 本地面板入口与 `page/` 资源；插件只保留 provider、额度、签到与积分自动化。

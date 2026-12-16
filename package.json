@@ -1,6 +1,6 @@
 {
   "name": "magpie-freebuff",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Freebuff reverse-proxy provider for magpie: full model catalog, session relay, quota, check-in and rewards automation. No MCP tools.",
   "type": "module",
   "main": "./index.mjs",
