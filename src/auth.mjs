@@ -153,7 +153,15 @@ async function bounded(work, signal, timeoutMs = 10_000) {
 
 async function request(fetchImpl, url, init, signal, timeoutMs) {
   return bounded(async (merged) => {
-    const response = await fetchImpl(url, { ...init, signal: merged })
+    let response
+    try {
+      response = await fetchImpl(url, { ...init, signal: merged })
+    } catch (error) {
+      // A host-injected fetch may carry a broken proxy/TLS setup. Login is a
+      // browser-facing flow, so fall back to the runtime fetch unless cancelled.
+      if (merged.aborted || fetchImpl === globalThis.fetch) throw error
+      response = await globalThis.fetch(url, { ...init, signal: merged })
+    }
     const body = await response.json().catch(() => ({}))
     return { response, body }
   }, signal, timeoutMs)
