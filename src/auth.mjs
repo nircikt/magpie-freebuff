@@ -125,7 +125,7 @@ function responseToken(body, response) {
   const b = object(body)
   const sources = [b, object(b.data), object(b.user), object(b.session), object(b.data?.user)]
   for (const source of sources) {
-    for (const name of ['apiKey', 'token', 'accessToken', 'access_token', 'cookieHeader', 'sessionToken']) {
+    for (const name of ['authToken', 'apiKey', 'token', 'accessToken', 'access_token', 'cookieHeader', 'sessionToken']) {
       if (text(source[name])) return source[name]
     }
   }
@@ -212,7 +212,11 @@ export function createAuthMethods({ fetchImpl = globalThis.fetch, providerId = '
                   const url = workspace ? `${SITE}/api/workspace/auth/poll` : `${CLI_SITE}/api/auth/cli/status?${query}`
                   const { response: poll, body: result } = await request(fetchImpl, url, { method: workspace ? 'POST' : 'GET', headers: authHeaders(null), ...(workspace ? { body: '{}' } : {}) }, callbackSignal, Math.min(10_000, deadline - Date.now()))
                   if (poll.status === 410) return failedOf('登录链接已过期，请重新登录')
-                  if (poll.status === 401 || poll.status === 403) return failedOf('浏览器登录未完成，请重新登录')
+                  if (poll.status === 403) return failedOf('浏览器登录被拒绝，请重新登录')
+                  if (poll.status === 401) {
+                    await delay(Math.min(1000, Math.max(1, deadline - Date.now())), callbackSignal)
+                    continue
+                  }
                   if (!poll.ok) return failedOf('登录状态读取失败，请重试')
                   const raw = responseToken(result, poll)
                   if (raw && result?.success !== false && !result?.error) return successOf(recordOf(raw, userOf(result) || {}, cookiesOf(raw) ? raw : undefined))

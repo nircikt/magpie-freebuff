@@ -143,3 +143,18 @@ test('粘贴 Cookie 验证返回原 key 和 metadata，空输入不请求', asyn
   assert.equal(calls, 1)
   assert.equal((await validateSession({ key: 'tok' }, { fetchImpl: async () => json({ success: false, user: { id: 'u' } }) })).type, 'failed')
 })
+
+test('CLI callback 401 继续轮询，authToken 字段可提取', async () => {
+  let calls = 0
+  const methods = createAuthMethods({ fetchImpl: async (url, init) => {
+    calls++
+    if (calls === 1) return json({ loginUrl: 'https://freebuff.com/login', expiresAt: Date.now() + 10000, fingerprintHash: 'hash' })
+    if (calls === 2) return json({}, 401)
+    return json({ user: { id: 'u', email: 'e', authToken: 'bearer-from-status' } })
+  } })
+  const flow = await methods[0].authorize({})
+  const result = await flow.callback()
+  assert.equal(result.type, 'success')
+  assert.equal(result.key, 'bearer-from-status')
+  assert.ok(calls >= 3, '401 应立即失败而不是继续轮询')
+})
