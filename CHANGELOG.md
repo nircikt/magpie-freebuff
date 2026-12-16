@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.0.0
+
+- **重大协议重构（对齐官方 Freebuff CLI 一手源码与活体实测）**：
+  - 修正动态目录端点为官方 `GET /api/v1/freebuff/models`（原 `/api/v1/models` 恒 404），支持 `fbm1.*` 不透明句柄解析、实时 `freebucks.prices` 合入与 `refreshAt` 调度。
+  - 新增 `src/device.mjs`：持久化 Ed25519 设备密钥（`~/.config/magpie/freebuff-device-key.json`，0600），自动 `POST /api/v1/freebuff/device-keys` 注册并产出 `freebuff-device-v1` 请求签名。
+  - 修正官方 SDK `user-agent` 字面量为 `ai-sdk/openai-compatible/0.0.0-test/codebuff`，修复 `authHeaders()` 曾用 `Mozilla/5.0` 覆盖 SDK UA 的严重 bug。
+  - 重构 `src/session.mjs` 与 `src/relay.mjs`：完整接入 multi-session CLI admission（`cli:<uuid>` + 并发去重 + session snapshot 缓存）、`POST /api/v1/agent-runs` `runId` 注册、`codebuff_metadata`（`cost_mode: "free"`）、请求体 gzip 压缩（先签明文后压缩 + 拒绝回退）、`freebuff_catalog_stale` 自动刷新一次重试。
+  - 新增 **strike 防封号熔断器**：命中 `third_party_client_warning` 立即本地熔断 30 分钟，绝不重试消耗账号 5 次 strike 限额。
+  - 补齐 3 个实时目录活跃模型（`fbc/deepseek-v4-flash-efficient`、`fbc/flint-1.1`、`fbc/claude-haiku-5.5-100k`），全目录 32 模型公开不隐藏，修正多模态能力位。
+  - 修正 `validateSession` 走官方 `GET /api/v1/me?fields=id,email`，新增“从本机 Freebuff CLI 导入”（`~/.config/manicode/credentials.json`）。
+  - 修正 `src/tasks.mjs`：Bearer 态走官方 `GET /api/v1/freebuff/streak`，缓存键全部改 SHA-256 哈希，不留明文凭据；`auth.checkin` 如实汇报 `todayUsed`。
+  - 升级 `auth.usage`：60s/5s 账号隔离缓存 + 并行读取 Daily Freebucks（含 streakBonus）/ Wallet / Daily Sessions / Streak + `cardActions` 门控。
+  - 修复未登录 `auth.loader` 为 `x-magpie-sign-in: kept`（防毒化账号），所有定时器 `.unref()`，移除残留 `tests/tools.test.mjs` 与 `page/` 目录、`package.json` 多余 `permissions`。
+
 ## 1.0.4
 
 - 错误映射保留上游字符串 `error` / `status` / `availableHours` 诊断，不再丢成“请求失败”；`freebuff_model_retired` 归为模型不可用。
@@ -19,10 +33,4 @@
 
 ## 1.0.0
 
-- 首版：Freebuff OpenAI-compatible 反代 provider、29 模型静态目录、倍率与能力标注。
-- QQ / Discord / GitHub / Google / Apple / 邮箱多方式登录入口（宿主 OAuth 流程）。
-- 设备码登录、粘贴 Cookie / Session token 登录、会话校验与自动刷新。
-- chat 与 responses 请求反代、SSE 分帧、压缩请求体、去重与账号锁。
-- admission 会话准入、instanceId 复用、wallet spend limit 与自动重入。
-- 额度读取、只读签到/积分汇总。
-- 无 MCP 工具导出；`_internal` 自测面与七项发布门。
+- 首版发布。

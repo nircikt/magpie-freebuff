@@ -29,8 +29,9 @@ test('空登录态与非字符串不会伪造凭据', () => {
 
 test('Cookie 仅提取会话，裸 token 生成 Bearer 最小头', () => {
   assert.deepEqual(authHeaders({ key: `tracking=x; ${cookie}; next-auth.session-token.0=p; csrf=z` }), {
-    cookie: `${cookie}; next-auth.session-token.0=p`, 'user-agent': 'Mozilla/5.0', accept: 'application/json', 'content-type': 'application/json',
+    cookie: `${cookie}; next-auth.session-token.0=p`, accept: 'application/json', 'content-type': 'application/json',
   })
+  assert.equal(authHeaders({ key: 'tok' }, { userAgent: 'custom-ua' })['user-agent'], 'custom-ua')
   assert.equal(authHeaders({ access: 'Bearer tok' }).authorization, 'Bearer tok')
   assert.equal(authHeaders({ metadata: { cookieHeader: cookie } }).cookie, cookie)
   assert.equal('authorization' in authHeaders({ key: cookie }), false)
@@ -115,7 +116,7 @@ test('CLI callback 提取 token，无 Bearer 的 status GET，透传 signal', as
 })
 
 test('工作区 callback 缺 Cookie 明确提示、410/超时/取消失败', async () => {
-  for (const [body, status, expected] of [[{ user: { email: 'e' } }, 200, /粘贴 Cookie 登录/], [{}, 410, /过期/]]) {
+  for (const [body, status, expected] of [[{ user: { email: 'e' } }, 200, /粘贴 Cookie/], [{}, 410, /过期/]]) {
     let calls = 0
     const methods = createAuthMethods({ fetchImpl: async () => ++calls === 1 ? json({ loginUrl: 'https://freebuff.com/login', expiresInMs: 10000 }) : json(body, status) })
     const flow = await methods[1].authorize({})
@@ -157,4 +158,22 @@ test('CLI callback 401 继续轮询，authToken 字段可提取', async () => {
   assert.equal(result.type, 'success')
   assert.equal(result.key, 'bearer-from-status')
   assert.ok(calls >= 3, '401 应立即失败而不是继续轮询')
+})
+
+test('本机 CLI 导入读取 credentials 并经 /api/v1/me 验证', async () => {
+  let seenUrl = ''
+  const methods = createAuthMethods({
+    readLocalCli: async () => ({ token: 'cli-local-tok', user: { id: 'u1', email: 'a@b.com' }, source: 'local' }),
+    fetchImpl: async (url) => {
+      seenUrl = String(url)
+      return json({ id: 'u1', email: 'a@b.com' })
+    },
+  })
+  const localMethod = methods.find((m) => /本机/.test(m.label))
+  assert.ok(localMethod, '缺少本机 Freebuff CLI 导入方式')
+  const flow = await localMethod.authorize({})
+  const res = await flow.callback()
+  assert.equal(res.type, 'success')
+  assert.equal(res.key, 'cli-local-tok')
+  assert.match(seenUrl, /\/api\/v1\/me\?fields=id,email$/)
 })

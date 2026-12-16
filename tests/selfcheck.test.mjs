@@ -81,15 +81,15 @@ test("exported hooks contain no tool/tools/toolsOf key or literal", async () => 
   assert.deepEqual(found, [], `tool surface found at ${found.join(", ")}`)
 })
 
-test("model catalog has 23 primary models plus 6 fbc routes", async () => {
+test("model catalog has 23 primary models plus 9 fbc/catalog routes", async () => {
   assert.equal(importFailure(providerMod, "src/provider.mjs"), "", importFailure(providerMod, "src/provider.mjs"))
   const defs = providerMod.MODEL_DEFS
   assert.ok(Array.isArray(defs), "MODEL_DEFS is not an array")
   const fbc = defs.filter((d) => String(d.id).startsWith("fbc/"))
-  assert.equal(fbc.length, 6, `fbc route count was ${fbc.length}`)
+  assert.equal(fbc.length, 9, `fbc route count was ${fbc.length}`)
   assert.equal(defs.length - fbc.length, 23, `primary model count was ${defs.length - fbc.length}`)
-  assert.equal(defs.length, 29, `MODEL_DEFS length was ${defs.length}`)
-  assert.ok(fbc.every((d) => (d.tags ?? []).includes("fbc-route")), "fbc route tag missing")
+  assert.equal(defs.length, 32, `MODEL_DEFS length was ${defs.length}`)
+  assert.ok(fbc.every((d) => (d.tags ?? []).includes("fbc-route") || (d.tags ?? []).includes("catalog")), "fbc/catalog tag missing")
 })
 
 test("price conversion follows rate = price / 5", async () => {

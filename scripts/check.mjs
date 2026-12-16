@@ -122,16 +122,22 @@ async function main() {
         await hooks.config(cfg)
         const models = cfg.provider?.freebuff?.models ?? {}
         const ids = Object.keys(models)
-        check(ids.length === 29, `config 静态模型 29 个（实际 ${ids.length}）`)
+        check(ids.length === 32, `config 静态模型 32 个（实际 ${ids.length}）`)
         check(ids.filter((id) => !id.startsWith("fbc/")).length === 23,
           `config 主模型 23 个（实际 ${ids.filter((id) => !id.startsWith("fbc/")).length}）`)
-        check(ids.filter((id) => id.startsWith("fbc/")).length === 6,
-          `config fbc 路由 6 个（实际 ${ids.filter((id) => id.startsWith("fbc/")).length}）`)
+        check(ids.filter((id) => id.startsWith("fbc/")).length === 9,
+          `config fbc 路由/目录行 9 个（实际 ${ids.filter((id) => id.startsWith("fbc/")).length}）`)
 
         const pm = await hooks.provider.models(cfg.provider?.freebuff ?? {}, { auth: { type: "api", key: "" } })
         const pmIds = Object.keys(pm ?? {})
-        check(pmIds.length === 29, `provider.models 未登录回退 29 个（实际 ${pmIds.length}）`)
+        check(pmIds.length === 32, `provider.models 未登录回退 32 个（实际 ${pmIds.length}）`)
         check(pmIds.every((id) => "toolcall" in (pm[id] ?? {})), "动态模型顶层均为 toolcall")
+        check(hooks._internal?.API_UA === "ai-sdk/openai-compatible/0.0.0-test/codebuff", "官方 SDK UA 字面量正确")
+        check(!pkg.magpie?.page && !pkg.magpie?.permissions, "无多余 page 与 permissions 声明")
+        const loader = await hooks.auth.loader(async () => ({ type: "api", key: "" }))
+        const unauthRes = await loader.fetch("https://www.codebuff.com/api/v1/chat/completions", { method: "POST", body: "{}" })
+        check(unauthRes.status === 401 && unauthRes.headers.get("x-magpie-sign-in") === "kept",
+          "未登录 loader 返回 401 且 x-magpie-sign-in=kept")
       }
     }
   } catch (e) {
@@ -146,9 +152,9 @@ async function main() {
     check(Array.isArray(defs), "src/provider.mjs 导出 MODEL_DEFS 数组")
     if (Array.isArray(defs)) {
       const fbc = defs.filter((d) => String(d.id).startsWith("fbc/"))
-      check(defs.length === 29, `MODEL_DEFS 29 个（实际 ${defs.length}）`)
+      check(defs.length === 32, `MODEL_DEFS 32 个（实际 ${defs.length}）`)
       check(defs.length - fbc.length === 23, `MODEL_DEFS 主模型 23 个（实际 ${defs.length - fbc.length}）`)
-      check(fbc.length === 6, `MODEL_DEFS fbc 路由 6 个（实际 ${fbc.length}）`)
+      check(fbc.length === 9, `MODEL_DEFS fbc 路由/目录行 9 个（实际 ${fbc.length}）`)
       const bad = defs.filter((d) => {
         if (typeof d.price === "number") return d.rate !== d.price / 5
         return d.rate !== "unknown"

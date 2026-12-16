@@ -1,5 +1,6 @@
-// Freebuff 反代插件装配。index 只做接线，协议细节在 src/。
-// 无 tool / MCP 工具导出；签到与积分只读汇总在 usage/checkin。
+// Freebuff 反代插件装配。index 只做接线，协议细节全在 src/。
+// 严格遵守：唯一插件工厂导出；无 tool / MCP 工具导出；无侧边栏面板。
+import { createHash } from "node:crypto"
 import { createRequire } from "node:module"
 import {
   PROVIDER, PROVIDER_NAME, BASE, ICON, SDK,
@@ -9,6 +10,7 @@ import {
   tokenOf, authHeaders, successOf, failedOf, mergedAuth,
   withAccountLock, dedupeByToken, createAuthMethods, validateSession,
 } from "./src/auth.mjs"
+import { createDeviceSigner } from "./src/device.mjs"
 import { createRelay } from "./src/relay.mjs"
 import { createCatalogReader } from "./src/catalog.mjs"
 import { createTasks } from "./src/tasks.mjs"
@@ -17,36 +19,25 @@ import { errorResponse, asApiError } from "./src/errors.mjs"
 
 const VERSION = createRequire(import.meta.url)("./package.json").version
 const log = (...args) => { /* 挂到 ctx.client.app.log；token 绝不进日志 */ }
-// 与 Freebuff CLI 的 openai-compatible  provider 保持一致，避免自造 UA 被上游风控。
-const API_UA = `ai-sdk/openai-compatible/${VERSION}/codebuff`
+// 官方 Freebuff CLI / SDK 固定版本字面量（packages/llm-providers/src/openai-compatible/version.ts），
+// 服务端 sdk-build.ts 只接受该版本字面量。
+const API_UA = "ai-sdk/openai-compatible/0.0.0-test/codebuff"
 const TOKEN_TTL_MS = 90 * 24 * 3600_000
+const USAGE_OK_TTL_MS = 60_000
+const USAGE_FAIL_TTL_MS = 5_000
 const USAGE_TIMEOUT_MS = 10_000
+
+const hashId = (t) => createHash("sha256").update(String(t ?? "")).digest("hex").slice(0, 16)
 
 export const FreebuffPlugin = async (input, options) => {
   const fetchImpl = typeof options?.fetch === "function" ? options.fetch : globalThis.fetch
   const client = input?.client
+  const actionsEnabled = input?.magpie?.cardActions === true
 
-  const catalog = createCatalogReader({
+  const deviceSigner = createDeviceSigner({
     fetchImpl,
-    endpoint: `${BASE}/models`,
-    parse: (payload) => {
-      const staticDefs = Object.fromEntries(MODEL_DEFS.map((d) => [d.id, d]))
-      return Object.fromEntries(
-        (payload.data ?? payload.models ?? []).map((m) => {
-          const base = staticDefs[m.id] ?? {}
-          const def = {
-            ...base,
-            id: m.id,
-            name: m.name ?? base.name,
-            context: m.context ?? base.context,
-            output: m.output ?? base.output,
-          }
-          return [m.id, modelEntry(def, { dynamic: true })]
-        }),
-      )
-    },
-    log,
-    getHeaders: () => ({ "user-agent": API_UA }),
+    base: BASE,
+    ...(options?.deviceKeyStore ? { store: options.deviceKeyStore } : {}),
   })
 
   const session = createSessionManager({
@@ -54,7 +45,21 @@ export const FreebuffPlugin = async (input, options) => {
     base: BASE,
     authHeadersOf: authHeaders,
     tokenOf,
+    deviceSigner,
     getHeaders: () => ({ "user-agent": API_UA }),
+  })
+
+  const catalog = createCatalogReader({
+    fetchImpl,
+    endpoint: `${BASE}/freebuff/models`,
+    log,
+    deviceSigner,
+    getHeaders: () => ({ "user-agent": API_UA }),
+    readLivePrices: async (token, signal) => {
+      const snap = await session.snapshot({ key: token }, { signal })
+      if (!snap || snap.__httpError) return null
+      return snap.freebucks ?? null
+    },
   })
 
   const makeRelay = (getAuth) => createRelay({
@@ -64,6 +69,9 @@ export const FreebuffPlugin = async (input, options) => {
     authHeadersOf: authHeaders,
     getHeaders: () => ({ "user-agent": API_UA }),
     session,
+    catalog,
+    deviceSigner,
+    compressBodies: options?.compressBodies !== false,
   })
 
   const tasks = createTasks({
@@ -71,6 +79,109 @@ export const FreebuffPlugin = async (input, options) => {
     authHeadersOf: authHeaders,
     getHeaders: () => ({ "user-agent": API_UA }),
   })
+
+  const usageCache = new Map() // hash -> { at, ttl, value }
+  const usageInflight = new Map()
+
+  const CARD_ACTIONS = [
+    {
+      id: "refresh_quota",
+      label: "Refresh Quota & Streak",
+      labels: { zh: "刷新额度与连击" },
+    },
+  ]
+
+  async function readUsageLive(a, signal) {
+    const ctrl = new AbortController()
+    const merged = signal ? AbortSignal.any([signal, ctrl.signal]) : ctrl.signal
+    let timer
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => { ctrl.abort(new Error("usage timeout")); reject(new Error("usage timeout")) }, USAGE_TIMEOUT_MS)
+      if (typeof timer.unref === "function") timer.unref()
+    })
+
+    const work = (async () => {
+      const [snap, streak] = await Promise.all([
+        session.snapshot(a, { signal: merged, force: true }),
+        tasks.streak(a, { signal: merged }).catch(() => ({ available: false })),
+      ])
+      if (snap?.__httpError === 401) {
+        const e = asApiError(401, snap.__body ?? {})
+        if (e.code === "model_unavailable") return { error: e.message, windows: [] }
+        return { signIn: "expired", windows: [] }
+      }
+      if (snap?.__httpError) return { error: `Freebuff ${snap.__httpError}`, windows: [] }
+      const u = snap ?? {}
+      const fb = u.freebucks
+      const windows = []
+
+      if (fb?.daily) {
+        const { limit, spent, remaining, resetAt, streakBonus } = fb.daily
+        const used = Number.isFinite(limit) && limit > 0 && Number.isFinite(spent)
+          ? Math.min(100, Math.max(0, (spent / limit) * 100))
+          : undefined
+        const bonusNote = Number.isFinite(streakBonus) && streakBonus > 0 ? ` (+${streakBonus} streak)` : ""
+        windows.push({
+          name: "Daily Freebucks",
+          ...(Number.isFinite(used) ? { used } : {}),
+          display: `${remaining ?? "—"}/${limit ?? "—"} FB${bonusNote}`,
+          ...(resetAt ? { resetsAt: resetAt } : {}),
+          span: 86400,
+        })
+      }
+
+      if (fb?.wallet && Number.isFinite(fb.wallet.balance)) {
+        const monthly = Number.isFinite(fb.wallet.monthlyBonus) && fb.wallet.monthlyBonus > 0
+          ? ` (+${fb.wallet.monthlyBonus}/mo)`
+          : ""
+        windows.push({ name: "Wallet", display: `${fb.wallet.balance} FB${monthly}` })
+      }
+
+      if (u.rateLimitsByModel && typeof u.rateLimitsByModel === "object") {
+        const first = Object.values(u.rateLimitsByModel)[0]
+        if (first && Number.isFinite(first.limit) && first.limit > 0) {
+          const usedCount = Number.isFinite(first.recentCount) ? first.recentCount : undefined
+          const usedPct = usedCount !== undefined ? Math.min(100, (usedCount / first.limit) * 100) : undefined
+          windows.push({
+            name: "Daily Sessions",
+            ...(Number.isFinite(usedPct) ? { used: usedPct } : {}),
+            display: `${usedCount ?? "—"}/${first.limit} sessions`,
+            ...(first.resetAt ? { resetsAt: first.resetAt } : {}),
+            span: 86400,
+          })
+        }
+      }
+
+      if (streak?.available) {
+        const days = Number.isFinite(streak.streak) ? streak.streak : 0
+        const status = streak.todayUsed ? "today active" : "not active today"
+        const bonus = Number.isFinite(streak.freebucksDailyBonus) && streak.freebucksDailyBonus > 0
+          ? ` · +${streak.freebucksDailyBonus} FB/d`
+          : ""
+        windows.push({
+          name: "Streak",
+          display: `${days}d · ${status}${bonus}`,
+          ...(streak.nextResetAt ? { resetsAt: streak.nextResetAt } : {}),
+        })
+      }
+
+      const out = {
+        plan: fb?.planId ?? u.accessTier ?? "free",
+        windows,
+        session: { status: u.status, model: u.model, expiresAt: u.expiresAt, countryCode: u.countryCode },
+      }
+      if (actionsEnabled) out.actions = CARD_ACTIONS
+      return out
+    })()
+
+    try {
+      return await Promise.race([work, timeout])
+    } catch (error) {
+      return { error: String(error?.message ?? error), windows: [] }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
 
   return {
     config: async (cfg) => {
@@ -94,12 +205,16 @@ export const FreebuffPlugin = async (input, options) => {
 
       async loader(getAuth) {
         const base = { baseURL: BASE, headers: { "user-agent": API_UA } }
+        // 未登录 / getAuth 非函数一律返回 x-magpie-sign-in: kept（不毒化已有账号）
         if (typeof getAuth !== "function") {
-          return { ...base, fetch: () => errorResponse(401, "sign_in_required", "请先登录 Freebuff", { "x-magpie-sign-in": "expired" }) }
+          return { ...base, fetch: () => errorResponse(401, "sign_in_required", "请先登录 Freebuff", { "x-magpie-sign-in": "kept" }) }
         }
-        const a = await getAuth()
+        let a
+        try { a = await getAuth() } catch {
+          return { ...base, fetch: () => errorResponse(503, "auth_unavailable", "暂时无法读取登录凭据", { "x-magpie-sign-in": "kept" }) }
+        }
         if (!tokenOf(a)) {
-          return { ...base, fetch: () => errorResponse(401, "sign_in_required", "请先登录 Freebuff", { "x-magpie-sign-in": "expired" }) }
+          return { ...base, fetch: () => errorResponse(401, "sign_in_required", "请先登录 Freebuff", { "x-magpie-sign-in": "kept" }) }
         }
         return { ...base, fetch: makeRelay(getAuth) }
       },
@@ -109,7 +224,6 @@ export const FreebuffPlugin = async (input, options) => {
         return withAccountLock(client, tokenOf(auth), async (stored) => {
           if (stored?.refresh && auth.refresh && stored.refresh !== auth.refresh) return stored
           return dedupeByToken(auth.refresh, async () => {
-            // Freebuff 没有公开 refresh_token 端点；续期即重新验证会话。
             const result = await validateSession(auth, { fetchImpl })
             if (result.type === "failed") {
               const err = new Error("会话已过期，请重新登录")
@@ -122,81 +236,70 @@ export const FreebuffPlugin = async (input, options) => {
       },
 
       async usage(getAuth, _provider, opts = {}) {
-        const a = await getAuth()
-        if (!tokenOf(a)) return { windows: [] }
-        const signal = opts?.signal
-        const ctrl = new AbortController()
-        const merged = signal ? AbortSignal.any([signal, ctrl.signal]) : ctrl.signal
-        let timer
-        const timeout = new Promise((_, reject) => {
-          timer = setTimeout(() => { ctrl.abort(new Error("usage timeout")); reject(new Error("usage timeout")) }, USAGE_TIMEOUT_MS)
-        })
-        const work = (async () => {
-          const res = await fetchImpl(`${BASE}/freebuff/session`, {
-            headers: { ...authHeaders(a), "user-agent": API_UA },
-            signal: merged,
-          })
-          if (res.status === 401) {
-            const body = await res.json().catch(() => ({}))
-            const e = asApiError(401, body)
-            if (e.code === "model_unavailable") return { error: e.message, windows: [] }
-            return { signIn: "expired", windows: [] }
-          }
-          if (!res.ok) return { error: `Freebuff ${res.status}`, windows: [] }
-          const u = await res.json()
-          const fb = u.freebucks
-          const windows = []
-          if (fb?.daily) {
-            const { limit, spent, remaining, resetAt } = fb.daily
-            const used = Number.isFinite(limit) && limit > 0 && Number.isFinite(spent) ? (spent / limit) * 100 : undefined
-            windows.push({
-              name: "Daily Freebucks",
-              ...(Number.isFinite(used) ? { used } : {}),
-              display: `${remaining ?? "—"}/${limit ?? "—"} FB`,
-              ...(resetAt ? { resetsAt: resetAt } : {}),
-              span: 86400,
-            })
-          }
-          if (fb?.wallet && Number.isFinite(fb.wallet.balance)) {
-            windows.push({ name: "Wallet", display: `${fb.wallet.balance} FB` })
-          }
-          return {
-            plan: fb?.planId ?? u.accessTier,
-            windows,
-            session: { status: u.status, model: u.model, expiresAt: u.expiresAt },
-          }
-        })()
-        try {
-          return await Promise.race([work, timeout])
-        } catch (error) {
-          return { error: String(error?.message ?? error), windows: [] }
-        } finally {
-          clearTimeout(timer)
-        }
+        const a = typeof getAuth === "function" ? await getAuth().catch(() => null) : null
+        const token = tokenOf(a)
+        if (!token) return { windows: [] }
+        const key = hashId(token)
+        const now = Date.now()
+        const hit = usageCache.get(key)
+        if (!opts?.force && hit && now - hit.at < hit.ttl) return hit.value
+        if (usageInflight.has(key)) return usageInflight.get(key)
+
+        const p = (async () => {
+          const out = await readUsageLive(a, opts?.signal)
+          const ttl = out?.error || out?.signIn === "expired" ? USAGE_FAIL_TTL_MS : USAGE_OK_TTL_MS
+          usageCache.set(key, { at: Date.now(), ttl, value: out })
+          while (usageCache.size > 64) usageCache.delete(usageCache.keys().next().value)
+          return out
+        })().finally(() => usageInflight.delete(key))
+        usageInflight.set(key, p)
+        return p
       },
 
-      async checkin(getAuth) {
-        const a = await getAuth()
+      async checkin(getAuth, _provider, opts = {}) {
+        const a = typeof getAuth === "function" ? await getAuth().catch(() => null) : null
         if (!tokenOf(a)) return { outcome: "inactive" }
         try {
-          const summary = await tasks.summary(a)
-          const available = summary.streak?.available || summary.earn?.available
-          return { outcome: available ? "claimed" : "inactive", detail: summary }
+          const summary = await tasks.summary(a, { signal: opts?.signal, force: true })
+          if (summary.streak?.available) {
+            // Freebuff 连击由当日首条 free-mode 对话自动记账，无手动点击领奖接口；如实上报状态
+            return {
+              outcome: summary.streak.todayUsed ? "already_claimed" : "inactive",
+              detail: summary,
+            }
+          }
+          return { outcome: "inactive", detail: summary }
         } catch {
           return { outcome: "inactive" }
         }
       },
+
+      ...(actionsEnabled ? {
+        async action(getAuth, _provider, { id, signal } = {}) {
+          if (id !== "refresh_quota") return { ok: false, message: `未知操作: ${id}` }
+          const a = typeof getAuth === "function" ? await getAuth().catch(() => null) : null
+          const token = tokenOf(a)
+          if (!token) return { ok: false, message: "请先登录 Freebuff" }
+          usageCache.delete(hashId(token))
+          catalog.invalidate(token)
+          const [usage, summary] = await Promise.all([
+            readUsageLive(a, signal),
+            tasks.summary(a, { signal, force: true }).catch(() => null),
+          ])
+          return { ok: !usage?.error, message: usage?.error || "已刷新 Freebuff 额度与连击状态", usage, summary }
+        },
+      } : {}),
     },
 
     provider: {
       id: PROVIDER,
-      async models(provider, ctx = {}) {
+      async models(_provider, ctx = {}) {
         const auth = ctx?.auth
         if (auth && tokenOf(auth)) return catalog.read(tokenOf(auth))
         return modelsForProvider()
       },
     },
 
-    _internal: { PROVIDER, BASE, VERSION, modelsForConfig, modelsForProvider, successOf, failedOf },
+    _internal: { PROVIDER, BASE, VERSION, API_UA, modelsForConfig, modelsForProvider, successOf, failedOf },
   }
 }

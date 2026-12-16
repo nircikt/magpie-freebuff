@@ -45,3 +45,21 @@ test("tasks 403/404 视为不可用而非崩溃", async () => {
   assert.equal(out.streak.available, false)
   assert.equal(out.earn.available, false)
 })
+
+test("Bearer 凭据走官方 /api/v1/freebuff/streak，且不无效请求 /api/web/earn/summary", async () => {
+  const urls = []
+  const tasks = createTasks({
+    fetchImpl: async (url) => {
+      urls.push(String(url))
+      return json({ streak: 5, todayUsed: true, freebucksDailyBonus: 15 })
+    },
+    authHeadersOf: () => ({ authorization: "Bearer cli-tok" }),
+  })
+  const out = await tasks.summary({ type: "api", key: "cli-tok" })
+  assert.equal(out.streak.available, true)
+  assert.equal(out.streak.streak, 5)
+  assert.equal(out.streak.todayUsed, true)
+  assert.equal(out.earn.available, false)
+  assert.equal(urls.length, 1)
+  assert.match(urls[0], /\/api\/v1\/freebuff\/streak$/)
+})
