@@ -46,7 +46,7 @@ magpie provider on freebuff
 ```powershell
 node --test tests/*.test.mjs
 node scripts/check.mjs
-node scripts/verify-release.mjs . v2.1.0 freebuff
+node scripts/verify-release.mjs . v2.1.1 freebuff
 ```
 
 ## Layout

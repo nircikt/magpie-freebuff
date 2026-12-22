@@ -49,6 +49,7 @@ test("relay chat/completions 先 admission 并带 x-freebuff-instance-id", async
     tokenOf,
     authHeadersOf,
     session,
+    deviceSigner: { headers: async () => ({ "x-freebuff-device-key": "test" }) },
   })
   const out = await relay("https://api.example/v1/chat/completions", {
     method: "POST",
@@ -68,6 +69,7 @@ test("relay admission 失败 → 归一错误，不打 chat 上游", async () =>
     tokenOf,
     authHeadersOf,
     session,
+    deviceSigner: { headers: async () => ({ "x-freebuff-device-key": "test" }) },
   })
   const out = await relay("https://api.example/v1/chat/completions", {
     method: "POST",

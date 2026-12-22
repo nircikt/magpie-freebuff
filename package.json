@@ -1,6 +1,6 @@
 {
   "name": "magpie-freebuff",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Freebuff reverse-proxy provider for magpie: full 32-model catalog & live rates, Ed25519 device signing, multi-session admission, quota, streak and fail-closed persistent risk guard. No MCP tools.",
   "type": "module",
   "main": "./index.mjs",

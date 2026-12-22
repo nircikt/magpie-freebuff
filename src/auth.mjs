@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { guardCodeOf } from "./guard.mjs"
 
 const SITE = "https://" + "freebuff.com"
 const CLI_SITE = "https://www.codebuff.com"
@@ -212,7 +213,7 @@ export async function readLocalCliCredentials({ env = process.env, readFileImpl 
 }
 
 // 官方验证端点：Bearer 优先走 /api/v1/me?fields=id,email（已活体验证 200）；Cookie 走 /api/auth/session 与 /api/workspace/auth。
-export async function validateSession(auth, { fetchImpl = globalThis.fetch, signal } = {}) {
+export async function validateSession(auth, { fetchImpl = globalThis.fetch, signal, guard = null, tokenForGuard = null } = {}) {
   const normalized = normalizeAuth(auth)
   if (!normalized) return failedOf("请输入 Cookie 或 Session token")
   const cookie = cookiesOf(tokenOf(normalized))
@@ -223,6 +224,11 @@ export async function validateSession(auth, { fetchImpl = globalThis.fetch, sign
     if (signal?.aborted) return failedOf("登录已取消")
     try {
       const { response, body } = await request(fetchImpl, endpoint, { headers: authHeaders(normalized, { userAgent: WEB_UA }) }, signal)
+      const gcode = guardCodeOf(body)
+      if (gcode && guard) {
+        await guard.block(tokenForGuard ?? tokenOf(normalized), { code: gcode, status: response.status, message: body?.message })
+        return failedOf("Freebuff 风控/封禁：已落盘停手，需人工解除")
+      }
       const user = userOf(body) || (text(body?.email) || text(body?.id) ? body : null)
       if (response.ok && body?.success !== false && !body?.error && user) {
         const raw = text(object(auth).key) || tokenOf(auth)

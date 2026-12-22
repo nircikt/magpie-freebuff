@@ -39,6 +39,10 @@ async function sniffBusinessError(res) {
   }
   try {
     const payload = JSON.parse(text)
+    const gcode = guardCodeOf(payload)
+    if (gcode) {
+      return asApiError(403, payload)
+    }
     const code = payload?.code ?? payload?.error_code ?? payload?.error?.code
     const codeIsBad = code !== undefined && code !== null && !SUCCESS_CODES.has(String(code).toLowerCase())
     const errObjIsBad = payload?.error && typeof payload.error === "object" &&
@@ -50,7 +54,7 @@ async function sniffBusinessError(res) {
   return repack()
 }
 
-function streamWithWatchdog(res, signal, onSettled = null) {
+function streamWithWatchdog(res, signal, onSettled = null, onFrame = null) {
   const body = res.body
   if (!body) return res
   const reader = body.getReader()
@@ -59,6 +63,7 @@ function streamWithWatchdog(res, signal, onSettled = null) {
   let controllerRef
   let onAbort
   let lastDataAt = Date.now()
+  let sseBuffer = ""
   let idleReject
   const idlePromise = new Promise((_, reject) => { idleReject = reject })
   const watchdog = setInterval(() => {
@@ -70,33 +75,95 @@ function streamWithWatchdog(res, signal, onSettled = null) {
   headers.delete("content-length")
   headers.delete("content-encoding")
 
-  const cleanup = () => {
+  const cleanup = (status) => {
     const done = onSettled
     onSettled = null
     clearInterval(watchdog)
     if (onAbort) signal?.removeEventListener("abort", onAbort)
-    if (done) done()
+    if (done) done(status)
   }
   onAbort = () => {
     if (settled) return
     settled = true
-    cleanup()
+    cleanup("error")
     reader.cancel().catch(() => {})
     controllerRef?.error(new Error("aborted"))
   }
 
   const pump = async () => {
+    const MAX_SSE_CARRY = 8 * 1024 * 1024
+    let scanDisabled = false
+
+    const handleEvent = async (raw) => {
+      if (!onFrame) return false
+      const dataLines = []
+      for (const line of raw.split("\n")) {
+        if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart())
+      }
+      if (!dataLines.length) return false
+      const data = dataLines.join("\n").trim()
+      if (!data || data === "[DONE]") return false
+      let parsed = null
+      try { parsed = JSON.parse(data) } catch { return false }
+      return await onFrame(parsed)
+    }
+
+    const scanEvents = async (final = false) => {
+      if (scanDisabled) return false
+      // 支持 LF / CRLF / CR-only，多行 data 按 SSE 规范拼接，EOF 时 flush 残帧。
+      sseBuffer = sseBuffer.replace(/\r\n/g, "\n").replace(final ? /\r/g : /\r(?!$)/g, "\n")
+      // CR-only 事件在 chunk 末尾形成 `\n\r` 时，第二段 CR 不能等 CRLF 配对；
+      // 这是完整空行，立即转成 `\n\n` 以便及时落盘 guard 码。
+      if (!final && sseBuffer.endsWith("\n\r")) sseBuffer = sseBuffer.slice(0, -1) + "\n"
+      let idx
+      while ((idx = sseBuffer.indexOf("\n\n")) >= 0) {
+        const raw = sseBuffer.slice(0, idx)
+        sseBuffer = sseBuffer.slice(idx + 2)
+        if (await handleEvent(raw)) return true
+      }
+      if (final && sseBuffer.trim()) {
+        const raw = sseBuffer
+        sseBuffer = ""
+        if (await handleEvent(raw)) return true
+      }
+      if (sseBuffer.length > MAX_SSE_CARRY) {
+        // 合法大事件不能被打死：停止 guard 扫描但继续透传。
+        scanDisabled = true
+        sseBuffer = ""
+      }
+      return false
+    }
+
     try {
       while (true) {
         const { value, done } = await Promise.race([reader.read(), idlePromise])
-        if (done) { settled = true; cleanup(); controllerRef.close(); return }
+        if (done) {
+          const tripped = await scanEvents(true)
+          settled = true
+          cleanup(tripped ? "error" : "completed")
+          if (tripped) controllerRef.error(new Error("freebuff guard tripped"))
+          else controllerRef.close()
+          return
+        }
+        let chunk = ""
         try {
-          if (decoder.decode(value, { stream: true }).includes("data:")) lastDataAt = Date.now()
+          chunk = decoder.decode(value, { stream: true })
+          if (chunk.includes("data:")) lastDataAt = Date.now()
         } catch { lastDataAt = Date.now() }
+        if (onFrame && !scanDisabled) {
+          sseBuffer += chunk
+          if (await scanEvents()) {
+            settled = true
+            cleanup("error")
+            reader.cancel().catch(() => {})
+            controllerRef.error(new Error("freebuff guard tripped"))
+            return
+          }
+        }
         controllerRef.enqueue(value)
       }
     } catch (error) {
-      if (!settled) { settled = true; cleanup(); reader.cancel().catch(() => {}); controllerRef.error(error) }
+      if (!settled) { settled = true; cleanup("error"); reader.cancel().catch(() => {}); controllerRef.error(error) }
     }
   }
 
@@ -106,7 +173,7 @@ function streamWithWatchdog(res, signal, onSettled = null) {
       signal?.addEventListener("abort", onAbort, { once: true })
       pump()
     },
-    cancel(reason) { settled = true; cleanup(); return reader.cancel(reason) },
+    cancel(reason) { if (!settled) { settled = true; cleanup("error") } return reader.cancel(reason) },
   })
   return new Response(stream, { status: res.status, statusText: res.statusText, headers })
 }
@@ -125,6 +192,7 @@ export function createRelay({
 } = {}) {
   let gzipRefusedUntil = 0
   const stableIds = new Map() // tokenHash -> { clientId, traceSessionId }
+  const finishingRuns = new Set() // tokenHash:runId，防止同一 run FINISH 两次
 
   const tokenHash = (token) => createHash("sha256").update(String(token ?? "")).digest("hex").slice(0, 16)
 
@@ -147,7 +215,21 @@ export function createRelay({
 
   async function finishRun(auth, runId, ok) {
     if (!runId || typeof session?.finishAgentRun !== "function") return
-    await session.finishAgentRun(auth, runId, { status: ok ? "completed" : "error" }).catch(() => false)
+    const key = `${tokenHash(tokenOf(auth))}:${runId}`
+    if (finishingRuns.has(key)) return
+    finishingRuns.add(key)
+    try {
+      await session.finishAgentRun(auth, runId, { status: ok ? "completed" : "error" })
+    } catch {
+      finishingRuns.delete(key)
+    }
+  }
+
+  async function sseGuardFrame(token, payload) {
+    const code = guardCodeOf(payload)
+    if (!code || !guard) return false
+    await noteGuard(token, 200, payload)
+    return true
   }
 
   async function rawFetch(url, init, auth, token) {
@@ -188,10 +270,19 @@ export function createRelay({
 
   async function prepareChatOutbound({ auth, token, url, request, rawBody, forceCatalogRefresh = false }) {
     let parsed
-    try { parsed = JSON.parse(rawBody) } catch { return { ok: true, outbound: { method: "POST", headers: request.headers, body: rawBody, signal: request.signal } } }
+    try { parsed = JSON.parse(rawBody) } catch {
+      return { ok: false, response: errorResponse(400, CODES.invalidRequest, "Freebuff chat 请求体必须是含 model 的 JSON") }
+    }
     const requestedModel = typeof parsed?.model === "string" ? parsed.model : null
     if (!requestedModel) {
-      return { ok: true, outbound: { method: "POST", headers: request.headers, body: rawBody, signal: request.signal } }
+      return { ok: false, response: errorResponse(400, CODES.invalidRequest, "Freebuff chat 请求体缺少 model 字段") }
+    }
+    if (!deviceSigner || !token) {
+      return { ok: false, response: errorResponse(503, "device_signing_unavailable", "Freebuff 设备签名未就绪：已拒绝发送无签名请求", { "x-magpie-sign-in": "kept" }) }
+    }
+    // 在任何 catalog / admission / agent-runs 上游副作用之前先做签名预检。
+    if (typeof deviceSigner.ensure === "function" && !(await deviceSigner.ensure(token))) {
+      return { ok: false, response: errorResponse(503, "device_signing_unavailable", "Freebuff 设备签名注册失败：已拒绝发送无签名请求", { "x-magpie-sign-in": "kept" }) }
     }
 
     // 1. 解析实时 catalog handle（若有 catalog）
@@ -256,6 +347,7 @@ export function createRelay({
         fetchId: resolved.fetchId,
       })
       if (!Object.keys(sigHeaders).length) {
+        await finishRun(auth, runId, false)
         return {
           ok: false,
           response: errorResponse(503, "device_signing_unavailable", "Freebuff 设备签名未就绪：已拒绝发送无签名请求", {
@@ -287,7 +379,10 @@ export function createRelay({
   return async function relay(input, init) {
     const auth = await getAuth()
     const token = tokenOf(auth)
-    const guarded = guard?.blocked(token)
+    let guarded = guard?.blocked(token)
+    if (guarded?.code === "guard_store_unreadable" && typeof guard.retryLoad === "function" && await guard.retryLoad()) {
+      guarded = guard.blocked(token)
+    }
     if (guarded) {
       return errorResponse(guarded.status ?? 403, guarded.code, guarded.message, { "x-magpie-sign-in": "kept" })
     }
@@ -301,7 +396,8 @@ export function createRelay({
     const method = request.method
     const rawBody = method === "GET" || method === "HEAD" ? undefined : await request.text()
 
-    const isChat = Boolean(session && method === "POST" && path.endsWith("/chat/completions") && rawBody)
+    // chat 闸门只看 method + path：空 body 也必须进签名/解析闸门，不能绕过。
+    const isChat = Boolean(session && method === "POST" && path.endsWith("/chat/completions"))
 
     // 第三方客户端 strike 熔断：已触发警告则本地快速失败，绝不再打上游以免封号
     if (isChat && typeof session.strikeState === "function") {
@@ -328,7 +424,10 @@ export function createRelay({
       } catch (error) {
         const isGet = method === "GET"
         const aborted = request.signal?.aborted || /timeout|abort/i.test(String(error?.message ?? ""))
-        if (attempt === 1 || !isGet || aborted) throw error
+        if (attempt === 1 || !isGet || aborted) {
+          await finishRun(auth, chatCtx?.runId, false)
+          throw error
+        }
         await new Promise((r) => setTimeout(r, RETRY_DELAY_MS))
       }
     }
@@ -341,7 +440,12 @@ export function createRelay({
         gzipRefusedUntil = Date.now() + GZIP_REFUSED_COOLDOWN_MS
         const plainHeaders = new Headers(outbound.headers)
         plainHeaders.delete("content-encoding")
-        res = await rawFetch(url, { ...outbound, headers: plainHeaders, body: chatCtx.plainBody }, auth, token)
+        try {
+          res = await rawFetch(url, { ...outbound, headers: plainHeaders, body: chatCtx.plainBody }, auth, token)
+        } catch (error) {
+          await finishRun(auth, chatCtx?.runId, false)
+          throw error
+        }
       }
     }
 
@@ -383,23 +487,39 @@ export function createRelay({
         catalog.invalidate(token)
         const refreshed = await prepareChatOutbound({ auth, token, url, request, rawBody, forceCatalogRefresh: true })
         if (refreshed.ok) {
-          const retryRes = await rawFetch(url, refreshed.outbound, auth, token)
+          const sameRun = Boolean(refreshed.runId) && refreshed.runId === chatCtx?.runId
+          let retryRes
+          try {
+            retryRes = await rawFetch(url, refreshed.outbound, auth, token)
+          } catch (error) {
+            await finishRun(auth, chatCtx?.runId, false)
+            await finishRun(auth, refreshed.runId, false)
+            throw error
+          }
           if (retryRes.status === 200) {
             const ct = (retryRes.headers.get("content-type") ?? "").toLowerCase()
             if (ct.includes("text/event-stream")) {
-              await finishRun(auth, chatCtx?.runId, false)
-              return streamWithWatchdog(retryRes, request.signal, () => finishRun(auth, refreshed.runId, true))
+              if (!sameRun) await finishRun(auth, chatCtx?.runId, false)
+              return streamWithWatchdog(retryRes, request.signal,
+                (status) => finishRun(auth, refreshed.runId, status === "completed"),
+                (frame) => sseGuardFrame(token, frame))
             }
-            await finishRun(auth, chatCtx?.runId, false)
-            await finishRun(auth, refreshed.runId, true)
-            if (BINARY_CT.test(ct)) return retryRes
+            if (!sameRun) await finishRun(auth, chatCtx?.runId, false)
+            if (BINARY_CT.test(ct)) {
+              await finishRun(auth, refreshed.runId, true)
+              return retryRes
+            }
+            const text = await retryRes.clone().text().catch(() => "")
+            try { await noteGuard(token, retryRes.status, JSON.parse(text)) } catch { /* 非 JSON */ }
             const out = await sniffBusinessError(retryRes)
+            await finishRun(auth, refreshed.runId, out instanceof Response)
             return out instanceof Response ? out : errorResponseOf(out)
           }
           const retryText = await retryRes.text().catch(() => "")
           let retryPayload
           try { retryPayload = JSON.parse(retryText) } catch { retryPayload = { message: retryText } }
           await noteGuard(token, retryRes.status, retryPayload)
+          if (!sameRun) await finishRun(auth, chatCtx?.runId, false)
           await finishRun(auth, refreshed.runId, false)
           return errorResponseOf(asApiError(retryRes.status, retryPayload, { retryAfter: retryAfterSeconds(retryRes.headers.get("retry-after")) }))
         }
@@ -411,9 +531,13 @@ export function createRelay({
 
     const ct = (res.headers.get("content-type") ?? "").toLowerCase()
     if (ct.includes("text/event-stream")) {
-      return streamWithWatchdog(res, request.signal, () => finishRun(auth, chatCtx?.runId, true))
+      return streamWithWatchdog(res, request.signal,
+        (status) => finishRun(auth, chatCtx?.runId, status === "completed"),
+        (frame) => sseGuardFrame(token, frame))
     }
     if (BINARY_CT.test(ct)) return res
+    const text = await res.clone().text().catch(() => "")
+    try { await noteGuard(token, res.status, JSON.parse(text)) } catch { /* 非 JSON */ }
     const out = await sniffBusinessError(res)
     if (!(out instanceof Response)) {
       await noteGuard(token, res.status, { code: out.code, message: out.message })

@@ -124,6 +124,9 @@ export function createCatalogReader({
         const sig = deviceSigner
           ? await deviceSigner.headers(token, { method: "GET", url: endpoint }, { register: true })
           : {}
+        if (deviceSigner && !Object.keys(sig).length) {
+          throw new Error("device signing unavailable: refusing unsigned catalog request")
+        }
         const headers = {
           accept: "application/json",
           [CATALOG_PROTOCOL_HEADER]: CATALOG_PROTOCOL_VERSION,

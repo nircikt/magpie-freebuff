@@ -303,6 +303,7 @@ test("B11：动态目录 parse 合并静态元数据（多模态/ reasoning 不�
 test("B11 端到端：index 的 catalog parse 真实现同样不降级", async () => {
   // 直接断言 index.mjs 的 parse 逻辑：上游只回 id/name，静态 def 的 reasoning/toolcall 保留
   const hooks = await mkHooks(async (url) => {
+    if (String(url).endsWith("/freebuff/device-keys")) return jsonRes({ keyId: "dk-b11" })
     if (String(url).endsWith("/models")) return jsonRes({ data: [{ id: "acme-coder", name: "Upstream Name" }] })
     throw new Error("unexpected")
   })

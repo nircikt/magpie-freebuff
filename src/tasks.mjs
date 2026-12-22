@@ -75,6 +75,14 @@ export function createTasks({ fetchImpl = globalThis.fetch, getHeaders = () => (
   }
 
   return {
+    invalidate(auth) {
+      const identity = tokenOf(auth)
+      if (!identity) return
+      const key = hashKey(identity)
+      cache.delete(`streak:${key}`)
+      cache.delete(`earn:${key}`)
+    },
+
     async streak(auth, { signal, force = false } = {}) {
       const headers = headersFor(auth)
       const identity = identityOf(auth, headers)

@@ -178,6 +178,15 @@ export function createDeviceSigner({
   }
 
   return {
+    // 只做“密钥 + 注册”预检，不签名具体 body；chat/admission 前的 fail-closed 闸门用。
+    async ensure(token) {
+      if (!token || typeof token !== "string") return null
+      if (guard?.blocked(token)) return null
+      const key = await ensureKey()
+      if (!key) return null
+      return registerKey(token, key)
+    },
+
     async headers(token, { method = "GET", url, body = null, fetchId = null } = {}, { register = true } = {}) {
       if (!token || typeof token !== "string") return {}
       if (guard?.blocked(token)) return {}

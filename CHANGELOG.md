@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.1.1
+
+- **防封护栏红队复审修复**：
+  - 落盘失败不再毒化保存链，后续 `block` 恢复写盘；落盘失败时 `block` 标记 `persisted=false`，内存继续 fail-closed。
+  - `clear` 先落盘成功再删内存；落盘失败回滚护栏并返回 `false`，`clear_guard` 返回失败且不清 usage/catalog/strike 缓存。
+  - 200 信封里的 guard 码统一归一为 403，本地阻断不再返回 HTTP 200。
+  - 护栏文件损坏/权限错误/非法 schema（含 `accounts: []`、坏条目）时 fail-closed（`guard_store_unreadable` 503），不再当成空记录放行；`clear_guard` 可隔离损坏文件并重建，文件修复后按 30s 退避自动重载。
+  - 空 body 的 `POST /chat/completions` 也进入解析/签名闸门，返回 400，不再绕过。
+  - 设备签名预检提前到 catalog/admission/agent-runs 之前；预检失败零上游副作用，START 后签名失败补 FINISH。
+  - `catalog_stale` 重试非 200/网络异常时同时收口旧 run 与新 run；同一个 `run_id` 只 FINISH 一次，避免重复/孤儿 run。
+  - chat 主请求与 gzip 重发明文请求的网络异常/超时都会 FINISH 已 START 的 run。
+  - `clear_guard` 不再被历史 `persistFailed` 粘性状态误报；无护栏账号正常返回成功；同时清 tasks 缓存。
+  - admission/catalog 在设备签名头为空时拒绝无签名出网。
+  - SSE guard 帧解析支持 LF/CRLF/CR-only、多行 `data:`、EOF 无结尾换行；8 MiB carry 上限超限后只停止 guard 扫描并继续透传，不打断合法大事件。
+  - 回归测试从 104 增至 125，覆盖落盘失败恢复、clear 回滚、护栏 schema/损坏与隔离重建、空 body、签名预检副作用、SSE 变体/大事件透传、网络异常 run 收口与 stale 重试去重。
+
 ## 2.1.0
 
 - **防封全部落到插件本体（BI1–BI6 复盘）**：

@@ -246,7 +246,7 @@ export const FreebuffPlugin = async (input, options) => {
           return withAccountLock(client, tokenOf(auth), async (stored) => {
           if (stored?.refresh && auth.refresh && stored.refresh !== auth.refresh) return stored
           return dedupeByToken(auth.refresh, async () => {
-            const result = await validateSession(auth, { fetchImpl })
+            const result = await validateSession(auth, { fetchImpl, guard, tokenForGuard: tokenOf(auth) })
             if (result.type === "failed") {
               const err = new Error("会话已过期，请重新登录")
               err.signIn = "expired"
@@ -304,12 +304,32 @@ export const FreebuffPlugin = async (input, options) => {
           const token = tokenOf(a)
           if (!token) return { ok: false, message: "请先登录 Freebuff" }
           if (id === "clear_guard") {
-            const cleared = await guard.clear(token)
+            if (guard.loadFailed()) {
+              const recovered = await guard.recover()
+              if (!recovered) {
+                return { ok: false, message: "清除本地风控护栏失败：护栏文件不可读且无法隔离，仍保持停手，未清缓存。" }
+              }
+              usageCache.delete(hashId(token))
+              catalog.invalidate(token)
+              session.clearStrike?.(a)
+              tasks.invalidate?.(a)
+              return { ok: true, message: "已隔离损坏的护栏文件并重建为空护栏，相关缓存已清空；账号封禁仍需上游解除。" }
+            }
+            const result = typeof guard.clearDetailed === "function"
+              ? await guard.clearDetailed(token)
+              : { cleared: await guard.clear(token), reason: "cleared" }
+            if (!result.cleared && result.reason !== "absent") {
+              return { ok: false, message: "清除本地风控护栏失败：护栏文件不可写，仍保持停手，未清缓存。" }
+            }
+            usageCache.delete(hashId(token))
+            catalog.invalidate(token)
+            session.clearStrike?.(a)
+            tasks.invalidate?.(a)
             return {
               ok: true,
-              message: cleared
-                ? "已清除本地风控护栏；账号封禁由上游解除，需官方客户端或付费 API，本插件不会自动重试。"
-                : "当前账号没有本地风控护栏。",
+              message: result.cleared
+                ? "已清除本地风控护栏并清空相关缓存；账号封禁由上游解除，需官方客户端或付费 API，本插件不会自动重试。"
+                : "当前账号没有本地风控护栏，相关缓存已清空。",
             }
           }
           if (id !== "refresh_quota") return { ok: false, message: `未知操作: ${id}` }

@@ -157,7 +157,11 @@ export function createSessionManager({
         if (opts.fetchId) headers[CATALOG_FETCH_HEADER] = opts.fetchId
       }
       if (deviceSigner && token) {
-        Object.assign(headers, await deviceSigner.headers(token, { method: "POST", url, fetchId: opts.fetchId ?? null }))
+        const sig = await deviceSigner.headers(token, { method: "POST", url, fetchId: opts.fetchId ?? null })
+        if (!Object.keys(sig).length) {
+          return { ok: false, status: 503, body: { error: "device_signing_unavailable", message: "Freebuff 设备签名不可用：拒绝无签名 admission" } }
+        }
+        Object.assign(headers, sig)
       }
       const res = await fetchWithTimeout(fetchImpl, url, { method: "POST", headers }, opts.signal)
       const body = await res.json().catch(() => ({}))
@@ -254,7 +258,7 @@ export function createSessionManager({
   async function finishAgentRun(auth, runId, { status = "completed", signal } = {}) {
     const token = tokenOf(auth)
     if (!token || !runId) return false
-    if (guard?.blocked(token)) return false
+    // FINISH 是收尾清理，不受已封禁护栏阻断，否则上游会残留未关闭 run。
     const url = `${base}${AGENT_RUNS_PATH}`
     const headers = {
       ...baseHeaders(auth),
