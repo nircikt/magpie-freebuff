@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.1.2
+
+- **SSE guard 改为增量扫描**：
+  - 新增 `src/sse-scan.mjs`：SSE 按行增量解析，JSON 按字符增量扫描，不再等完整事件、不再缓存正文。
+  - 只检查 `guardCodeOf` 会看的协议路径：顶层 `error` / `code` / `status` / `error_code`，以及 `error` 对象链；正文内容中的同名值不误判，数组元素和非 error 链对象不误判。
+  - 取消 8 MiB carry 上限和 `scanDisabled`；单事件 9 MiB 仍能命中 guard 码，同时不打断正常大事件透传。
+  - 支持 guard key/value 跨 chunk、CRLF/CR-only/LF 跨 chunk、多行 `data:`、EOF 无结尾换行。
+  - 回归测试增至 128，新增超大事件命中、正文误判、嵌套 `error.code`、数组/非 error 链排除。
+
 ## 2.1.1
 
 - **防封护栏红队复审修复**：

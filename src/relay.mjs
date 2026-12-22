@@ -17,6 +17,7 @@ import { asApiError, errorResponse, errorResponseOf, retryAfterSeconds, CODES } 
 import { CATALOG_FETCH_HEADER } from "./catalog.mjs"
 import { CLI_VERSION } from "./session.mjs"
 import { guardCodeOf } from "./guard.mjs"
+import { createSseGuardScanner } from "./sse-scan.mjs"
 
 const TTFB_TIMEOUT_MS = 30_000            // 等 headers 的上限（首字节前）
 const IDLE_TIMEOUT_MS = 120_000           // body 两帧真实 data: 之间的最大空闲
@@ -63,7 +64,6 @@ function streamWithWatchdog(res, signal, onSettled = null, onFrame = null) {
   let controllerRef
   let onAbort
   let lastDataAt = Date.now()
-  let sseBuffer = ""
   let idleReject
   const idlePromise = new Promise((_, reject) => { idleReject = reject })
   const watchdog = setInterval(() => {
@@ -91,54 +91,13 @@ function streamWithWatchdog(res, signal, onSettled = null, onFrame = null) {
   }
 
   const pump = async () => {
-    const MAX_SSE_CARRY = 8 * 1024 * 1024
-    let scanDisabled = false
-
-    const handleEvent = async (raw) => {
-      if (!onFrame) return false
-      const dataLines = []
-      for (const line of raw.split("\n")) {
-        if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart())
-      }
-      if (!dataLines.length) return false
-      const data = dataLines.join("\n").trim()
-      if (!data || data === "[DONE]") return false
-      let parsed = null
-      try { parsed = JSON.parse(data) } catch { return false }
-      return await onFrame(parsed)
-    }
-
-    const scanEvents = async (final = false) => {
-      if (scanDisabled) return false
-      // 支持 LF / CRLF / CR-only，多行 data 按 SSE 规范拼接，EOF 时 flush 残帧。
-      sseBuffer = sseBuffer.replace(/\r\n/g, "\n").replace(final ? /\r/g : /\r(?!$)/g, "\n")
-      // CR-only 事件在 chunk 末尾形成 `\n\r` 时，第二段 CR 不能等 CRLF 配对；
-      // 这是完整空行，立即转成 `\n\n` 以便及时落盘 guard 码。
-      if (!final && sseBuffer.endsWith("\n\r")) sseBuffer = sseBuffer.slice(0, -1) + "\n"
-      let idx
-      while ((idx = sseBuffer.indexOf("\n\n")) >= 0) {
-        const raw = sseBuffer.slice(0, idx)
-        sseBuffer = sseBuffer.slice(idx + 2)
-        if (await handleEvent(raw)) return true
-      }
-      if (final && sseBuffer.trim()) {
-        const raw = sseBuffer
-        sseBuffer = ""
-        if (await handleEvent(raw)) return true
-      }
-      if (sseBuffer.length > MAX_SSE_CARRY) {
-        // 合法大事件不能被打死：停止 guard 扫描但继续透传。
-        scanDisabled = true
-        sseBuffer = ""
-      }
-      return false
-    }
-
+    const sse = onFrame ? createSseGuardScanner() : null
     try {
       while (true) {
         const { value, done } = await Promise.race([reader.read(), idlePromise])
         if (done) {
-          const tripped = await scanEvents(true)
+          const code = sse?.end()
+          const tripped = code ? await onFrame({ error: code }) : false
           settled = true
           cleanup(tripped ? "error" : "completed")
           if (tripped) controllerRef.error(new Error("freebuff guard tripped"))
@@ -150,9 +109,9 @@ function streamWithWatchdog(res, signal, onSettled = null, onFrame = null) {
           chunk = decoder.decode(value, { stream: true })
           if (chunk.includes("data:")) lastDataAt = Date.now()
         } catch { lastDataAt = Date.now() }
-        if (onFrame && !scanDisabled) {
-          sseBuffer += chunk
-          if (await scanEvents()) {
+        if (sse) {
+          const code = sse.push(chunk)
+          if (code && await onFrame({ error: code })) {
             settled = true
             cleanup("error")
             reader.cancel().catch(() => {})

@@ -8,6 +8,7 @@ import { join } from "node:path"
 import { FreebuffPlugin } from "../index.mjs"
 import { createMemoryKeyStore } from "../src/device.mjs"
 import { createFileGuardStore, createGuard, createMemoryGuardStore, guardCodeOf, GUARD_CODES } from "../src/guard.mjs"
+import { createSseGuardScanner } from "../src/sse-scan.mjs"
 
 const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), {
   status, headers: { "content-type": "application/json", ...headers },
@@ -612,4 +613,39 @@ test("R2-8 stale 重试返回 200 业务错误时，新 run 必须记 error 而�
   const finishes = seen.filter((s) => s.u.endsWith("/agent-runs") && s.parsed.action === "FINISH")
   assert.equal(finishes.length, 2)
   assert.equal(finishes.every((s) => s.parsed.status === "error"), true, "200 业务错误被提前记为 completed")
+})
+
+test("R3-1 增量扫描器：单事件 >8MiB 仍能命中 guard 码", () => {
+  const scanner = createSseGuardScanner()
+  const big = "x".repeat(9 * 1024 * 1024)
+  const body = `data: {"choices":[{"delta":{"content":"${big}"}}],"error":"account_suspended"}\n\n`
+  let hit = null
+  for (let i = 0; i < body.length && !hit; i += 64 * 1024) {
+    hit = scanner.push(body.slice(i, i + 64 * 1024))
+  }
+  if (!hit) hit = scanner.end()
+  assert.equal(hit, "account_suspended", "超大事件触发了 carry 上限/停止扫描")
+})
+
+test("R3-2 增量扫描器：正文里的 guard 字符串不误判，嵌套 error.code 能命中", () => {
+  const content = createSseGuardScanner()
+  assert.equal(content.push('data: {"choices":[{"delta":{"content":"account_suspended"}}]}\n\n'), null)
+  assert.equal(content.end(), null)
+
+  const nested = createSseGuardScanner()
+  const chunks = ['data: {"error":', '{"code":"account_', 'suspended"}}', "\n\n"]
+  let hit = null
+  for (const chunk of chunks) hit = hit || nested.push(chunk)
+  hit = hit || nested.end()
+  assert.equal(hit, "account_suspended")
+})
+
+test("R3-3 增量扫描器：数组元素和非 error 链对象不误判", () => {
+  const array = createSseGuardScanner()
+  assert.equal(array.push('data: {"error":[{"code":"account_suspended"}]}\n\n'), null)
+  assert.equal(array.end(), null)
+
+  const data = createSseGuardScanner()
+  assert.equal(data.push('data: {"data":{"code":"account_suspended"}}\n\n'), null)
+  assert.equal(data.end(), null)
 })
