@@ -5,7 +5,7 @@
 // An uninitialized git repo / missing gh / missing magpie is a FAIL, not a crash.
 import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 
 const argv = process.argv.slice(2)
 let repoDir = "."
@@ -192,6 +192,8 @@ gate(7, "installed version == release version", () => {
     else {
       const v = run("node", ["-p", VERSION_CODE, pj])
       if (v !== want) problems.push(`local spec version ${v} != ${want}`)
+      const skill = join(dirname(pj), "skills", "magpie-freebuff", "SKILL.md")
+      if (!existsSync(skill)) problems.push(`local spec skill missing: ${skill}`)
     }
     try {
       const installedHead = run("git", ["rev-parse", "HEAD"], { cwd: spec })
@@ -209,6 +211,8 @@ gate(7, "installed version == release version", () => {
     else {
       const v = run("node", ["-p", VERSION_CODE, pj])
       if (v !== want) problems.push(`installed package version ${v} != ${want}`)
+      const skill = join(dirname(pj), "skills", "magpie-freebuff", "SKILL.md")
+      if (!existsSync(skill)) problems.push(`installed skill missing: ${skill}`)
     }
   }
   return problems.length === 0

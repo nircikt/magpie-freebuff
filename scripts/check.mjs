@@ -59,6 +59,8 @@ async function main() {
     check(/nircikt\/magpie-freebuff/i.test(String(pkg.repository?.url ?? "")),
       "repository 指向 nircikt/magpie-freebuff")
     check((pkg.engines?.node ?? "") !== "", "engines.node 已声明")
+    check(Array.isArray(pkg.files) && pkg.files.includes("skills"),
+      "package.json files 包含 skills")
   } catch (e) {
     check(false, `package.json 读取失败：${brief(e)}`)
   }
@@ -79,7 +81,36 @@ async function main() {
     check(icon === "" || icon.startsWith("https://"), "图标是 https 或 data:image")
   }
 
-  // ---------- 3. src/*.mjs 逐文件动态 import ----------
+  // ---------- 3. bundled skill ----------
+  const skillDir = join(root, "skills", "magpie-freebuff")
+  const skillPath = join(skillDir, "SKILL.md")
+  check(existsSync(skillPath), "skills/magpie-freebuff/SKILL.md 存在")
+  let skillText = ""
+  if (existsSync(skillPath)) {
+    skillText = readFileSync(skillPath, "utf8")
+    const fm = skillText.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)
+    check(Boolean(fm), "SKILL.md 有 YAML frontmatter")
+    if (fm) {
+      check(/^name:\s*magpie-freebuff\s*$/m.test(fm[1]), "skill name = magpie-freebuff")
+      const desc = (fm[1].match(/^description:\s*"([\s\S]*?)"\s*$/m) ?? [])[1] ?? ""
+      check(desc.length >= 80 && /freebuff/i.test(desc), "skill description 足够长且含 freebuff 触发词")
+      check(/^allowed-tools:\s*.+$/m.test(fm[1]), "skill 声明 allowed-tools")
+    }
+    const refs = ["guard.md", "troubleshooting.md", "protocol.md"]
+    for (const ref of refs) {
+      const p = join(skillDir, "references", ref)
+      check(existsSync(p) && statSync(p).size > 500, `references/${ref} 存在且非空`)
+      check(skillText.includes(`references/${ref}`), `SKILL.md 引用 references/${ref}`)
+    }
+    for (const code of ["third_party_client_warning", "free_mode_cli_required", "account_suspended", "banned", "account_banned"]) {
+      check(skillText.includes(code), `skill 记录 guard 码 ${code}`)
+    }
+    check(skillText.includes("freebuff-guard.json"), "skill 记录 guard 文件路径")
+    check(skillText.includes("clear_guard"), "skill 记录 clear_guard 人工解除")
+    check(skillText.includes("不要自动重试"), "skill 记录 guard 不自动重试")
+  }
+
+  // ---------- 4. src/*.mjs 逐文件动态 import ----------
   const srcDir = join(root, "src")
   const srcFiles = walk(srcDir, [".mjs"]).sort()
   check(srcFiles.length > 0, "src/*.mjs 存在")
@@ -93,7 +124,7 @@ async function main() {
   }
   check(!existsSync(join(root, "src", "tools.mjs")), "src/tools.mjs 不存在")
 
-  // ---------- 4. 入口导出面 + hooks 真调用 ----------
+  // ---------- 5. 入口导出面 + hooks 真调用 ----------
   let hooks = null
   let head = ""
   try {
@@ -144,7 +175,7 @@ async function main() {
     check(false, `入口动态 import / 工厂调用失败：${brief(e)}`)
   }
 
-  // ---------- 5. MODEL_DEFS 与价格换算 ----------
+  // ---------- 6. MODEL_DEFS 与价格换算 ----------
   try {
     const providerUrl = pathToFileURL(join(srcDir, "provider.mjs")).href
     const mod = await import(providerUrl)
@@ -165,7 +196,7 @@ async function main() {
     check(false, `MODEL_DEFS 校验失败：${brief(e)}`)
   }
 
-  // ---------- 6. 源码纪律：本机路径 / token / localhost 上游 ----------
+  // ---------- 7. 源码纪律：本机路径 / token / localhost 上游 ----------
   // Tests may deliberately contain probe placeholders; token scanning targets runtime source.
   const sourceFiles = [
     join(root, "index.mjs"),
@@ -173,6 +204,7 @@ async function main() {
     ...walk(join(root, "scripts"), [".mjs"]),
     join(root, "package.json"),
     join(root, "README.md"),
+    ...walk(join(root, "skills"), [".md"]),
   ].filter((p) => existsSync(p))
   const forbidden = [
     [/[A-Za-z]:\\Users\\/, "本机用户路径"],
@@ -193,13 +225,14 @@ async function main() {
     join(root, "README.md"),
     ...walk(srcDir, [".mjs"]),
     ...walk(join(root, "page"), [".js", ".html"]),
+    ...walk(join(root, "skills"), [".md"]),
   ].filter((p) => existsSync(p))
   const localhostRe = /(?:https?:\/\/)?(?:localhost|127\.0\.0\.1)(?::\d+)?/i
   for (const file of upstreamFiles) {
     check(!localhostRe.test(readFileSync(file, "utf8")), `${rel(file)} 无硬编码 localhost 上游`)
   }
 
-  // ---------- 7. 编码纪律（U+FFFD / 控制字符）----------
+  // ---------- 8. 编码纪律（U+FFFD / 控制字符）----------
   const textFiles = [
     join(root, "index.mjs"),
     join(root, "package.json"),
@@ -209,6 +242,7 @@ async function main() {
     ...walk(join(root, "tests"), [".mjs"]),
     ...walk(join(root, "page"), [".js", ".html", ".css"]),
     ...walk(join(root, "docs"), [".md", ".txt"]),
+    ...walk(join(root, "skills"), [".md"]),
   ].filter((p) => existsSync(p))
   for (const file of textFiles) {
     const text = readFileSync(file, "utf8")

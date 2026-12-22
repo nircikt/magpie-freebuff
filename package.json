@@ -1,7 +1,7 @@
 {
   "name": "magpie-freebuff",
-  "version": "2.1.2",
-  "description": "Freebuff reverse-proxy provider for magpie: full 32-model catalog & live rates, Ed25519 device signing, multi-session admission, quota, streak and fail-closed persistent risk guard. No MCP tools.",
+  "version": "2.2.0",
+  "description": "Freebuff reverse-proxy provider for magpie: full 32-model catalog & live rates, Ed25519 device signing, multi-session admission, quota, streak, fail-closed persistent risk guard, and a bundled operations skill. No MCP tools.",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
@@ -14,19 +14,20 @@
   "files": [
     "index.mjs",
     "src",
+    "skills",
     "scripts/check.mjs",
     "tests",
     "docs",
     "README.md",
     "CHANGELOG.md"
   ],
-  "keywords": ["magpie", "magpie-plugin", "opencode", "opencode-auth", "provider", "freebuff", "reverse-proxy"],
+  "keywords": ["magpie", "magpie-plugin", "opencode", "opencode-auth", "provider", "freebuff", "reverse-proxy", "skill"],
   "magpie": {
     "name": "Freebuff",
     "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4Ij48cmVjdCB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgcng9IjI4IiBmaWxsPSIjNmRhMzRkIi8+PHBhdGggZD0iTTQyIDI2aDMyYzE3IDAgMjcgOSAyNyAyNCAwIDEwLTUgMTctMTQgMjEgMTIgMyAxOSAxMiAxOSAyNSAwIDE4LTEyIDI4LTMzIDI4SDQyVjI2em0yNiAzOWM5IDAgMTQtNCAxNC0xMnMtNS0xMS0xNC0xMUg2MnYyM2g2em0yIDQxYzEwIDAgMTYtNSAxNi0xNHMtNi0xMy0xNi0xM0g2MnYyN2g4eiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg==",
     "summary": {
-      "en": "Freebuff provider with full 32-model catalog, live rates, Ed25519 signing, quota, streak and fail-closed risk guard.",
-      "zh": "Freebuff 反代插件：全 32 模型与实时倍率、Ed25519 设备签名、额度、连击与落盘防封护栏（无 MCP 工具）。"
+      "en": "Freebuff provider with full 32-model catalog, live rates, Ed25519 signing, quota, streak, fail-closed risk guard and a bundled operations skill.",
+      "zh": "Freebuff 反代插件：全 32 模型与实时倍率、Ed25519 设备签名、额度、连击、落盘防封护栏，并内置操作 skill（无 MCP 工具）。"
     },
     "providers": {
       "freebuff": { "id": "freebuff", "name": "Freebuff", "website": "https://freebuff.com" }

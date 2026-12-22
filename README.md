@@ -28,6 +28,10 @@ Freebuff reverse-proxy provider plugin for magpie: full 32-model catalog & live 
 - **Quota & streak**:
   - `auth.usage` reads `GET /api/v1/freebuff/session` + `GET /api/v1/freebuff/streak` in parallel (60s OK / 5s fail cache): Daily Freebucks (+ streak bonus), Wallet, Daily Sessions, Streak days
   - `auth.checkin` honestly reports `todayUsed` without fabricating claims; no auto-writes on surveys or sponsored earn chat
+- **Bundled operations skill**:
+  - `skills/magpie-freebuff/SKILL.md` distills the guard decision matrix, incident runbook, auth/quota/stream/catalog operations, install and troubleshooting into an agent-readable skill.
+  - `references/guard.md`, `references/troubleshooting.md`, `references/protocol.md` hold the detailed state machine, symptom table and wire-protocol invariants.
+  - The skill is shipped in the package (`files` includes `skills`) and guarded by `tests/skill.test.mjs` plus `scripts/check.mjs`.
 
 ## Upstream Notice
 
@@ -46,7 +50,7 @@ magpie provider on freebuff
 ```powershell
 node --test tests/*.test.mjs
 node scripts/check.mjs
-node scripts/verify-release.mjs . v2.1.2 freebuff
+node scripts/verify-release.mjs . v2.2.0 freebuff
 ```
 
 ## Layout
@@ -61,3 +65,4 @@ node scripts/verify-release.mjs . v2.1.2 freebuff
 - `src/tasks.mjs` Bearer `/api/v1/freebuff/streak` & Cookie `/api/web/earn/summary` (SHA-256 keys)
 - `src/errors.mjs` layered Freebuff error mapping
 - `src/guard.mjs` persistent account risk guard, fail-closed block state and token-hash storage
+- `skills/magpie-freebuff/` bundled operations skill (guard, troubleshooting, protocol)

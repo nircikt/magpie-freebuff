@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.0
+
+- **新增内置操作 skill**：`skills/magpie-freebuff/`，把代码里的防封、认证、额度、流式、模型目录、安装排障知识蒸馏成 agent 可读的运行手册。
+  - `SKILL.md`：60 秒分诊、封禁码矩阵、guard 生命周期、封禁事件 Runbook、协议合规清单、额度/连击、SSE、模型目录、安装升级、排障索引、禁止操作。
+  - `references/guard.md`：guard 文件 schema、状态机、落盘失败/损坏隔离/clear 回滚、命中来源、关键代码与回归测试。
+  - `references/troubleshooting.md`：401/403/404/429/503、空回答、流式中断、guard 阻断、插件/ provider 未加载、发布门失败的症状到动作表。
+  - `references/protocol.md`：Ed25519 设备签名、multi-session admission、agent-runs、gzip、catalog stale、错误归一与“不伪造”清单。
+- **skill 纳入交付物**：`package.json files` 增加 `skills`；README 增加 skill 说明；自检增加 frontmatter、引用文件、guard 码覆盖、`clear_guard` 与“不自动重试”检查。
+- **新增 `tests/skill.test.mjs`**：校验 skill 随包发布、frontmatter 可发现、三份 reference 非空、五个 guard 码与关键运行约束全部有记录。
+
 ## 2.1.2
 
 - **SSE guard 改为增量扫描**：
