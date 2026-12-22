@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto"
 import { isCookieAuth, tokenOf } from "./auth.mjs"
 import { BASE, WEB_ORIGIN } from "./provider.mjs"
+import { guardCodeOf } from "./guard.mjs"
 
 const STREAK_TTL_MS = 10 * 60_000
 const EARN_TTL_MS = 60_000
@@ -35,7 +36,7 @@ async function getJson(fetchImpl, url, headers, signal) {
   }
 }
 
-export function createTasks({ fetchImpl = globalThis.fetch, getHeaders = () => ({}), authHeadersOf = null, base = BASE, webOrigin = WEB_ORIGIN } = {}) {
+export function createTasks({ fetchImpl = globalThis.fetch, getHeaders = () => ({}), authHeadersOf = null, base = BASE, webOrigin = WEB_ORIGIN, guard = null } = {}) {
   const cache = new Map() // hashedKey -> { at, ttl, value }
   const inflight = new Map()
 
@@ -67,17 +68,26 @@ export function createTasks({ fetchImpl = globalThis.fetch, getHeaders = () => (
     return tokenOf(auth) || headers.cookie || headers.authorization || null
   }
 
+  async function noteGuard(identity, status, body) {
+    const code = guardCodeOf(body)
+    if (code && guard) await guard.block(identity, { code, status, message: body?.message })
+    return code
+  }
+
   return {
     async streak(auth, { signal, force = false } = {}) {
       const headers = headersFor(auth)
       const identity = identityOf(auth, headers)
       if (!identity) return { available: false }
+      if (guard?.blocked(identity)) return { available: false, guarded: true }
       const key = `streak:${hashKey(identity)}`
       if (force) cache.delete(key)
       return cached(key, STREAK_TTL_MS, async () => {
         const cookieMode = isCookieAuth(auth) || Boolean(headers.cookie && !headers.authorization)
         const endpoint = cookieMode ? `${webOrigin}/api/web/streak` : `${base}/freebuff/streak`
         const { ok, status, body } = await getJson(fetchImpl, endpoint, headers, signal)
+        await noteGuard(identity, status, body)
+        if (guard?.blocked(identity)) return { available: false, guarded: true }
         if (status === 403 || status === 404) return { available: false }
         if (!ok) return { available: false, error: `streak ${status}` }
         const b = object(body)
@@ -99,6 +109,7 @@ export function createTasks({ fetchImpl = globalThis.fetch, getHeaders = () => (
       const headers = headersFor(auth)
       const identity = identityOf(auth, headers)
       if (!identity) return { available: false }
+      if (guard?.blocked(identity)) return { available: false, guarded: true }
       // /api/web/earn/summary 是 Web Cookie 端点；纯 Bearer 态直接返回不可用，省去无效请求。
       const cookieMode = isCookieAuth(auth) || Boolean(headers.cookie && !headers.authorization)
       if (!cookieMode) return { available: false, reason: "web_cookie_only" }
@@ -106,6 +117,8 @@ export function createTasks({ fetchImpl = globalThis.fetch, getHeaders = () => (
       if (force) cache.delete(key)
       return cached(key, EARN_TTL_MS, async () => {
         const { ok, status, body } = await getJson(fetchImpl, `${webOrigin}/api/web/earn/summary`, headers, signal)
+        await noteGuard(identity, status, body)
+        if (guard?.blocked(identity)) return { available: false, guarded: true }
         if (status === 403 || status === 404) return { available: false }
         if (!ok) return { available: false, error: `earn ${status}` }
         const b = object(body)

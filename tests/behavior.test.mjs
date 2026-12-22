@@ -10,6 +10,7 @@ import { dedupeByToken, isTerminalExpiry } from "../src/auth.mjs"
 import { asApiError } from "../src/errors.mjs"
 import { modelEntry, MODEL_DEFS } from "../src/provider.mjs"
 import { FreebuffPlugin } from "../index.mjs"
+import { createMemoryGuardStore } from "../src/guard.mjs"
 
 const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), {
   status, headers: { "content-type": "application/json" },
@@ -164,7 +165,7 @@ test("B10：free 模型 cost 是 {input,output} 对象而非标量 0", () => {
 // ---- B4：refresh 真调用（组装层，原为测试盲区）----
 const mkHooks = (stub) => FreebuffPlugin(
   { client: { auth: { lock: async (_a, fn) => fn({}) } } },
-  { fetch: stub },
+  { fetch: stub, guardStore: createMemoryGuardStore() },
 )
 
 test("B4：refresh 无 refresh 字段 → 不请求上游", async () => {
@@ -195,7 +196,7 @@ test("B7-CAS：锁内 stored.refresh 已轮换 → 不二次消费，直接返�
   let fetchCalls = 0
   const hooks = await FreebuffPlugin(
     { client: { auth: { lock: async (_a, fn) => fn({ refresh: "already-rotated" }) } } },
-    { fetch: async () => { fetchCalls++; return jsonRes({ access_token: "x" }) } },
+    { fetch: async () => { fetchCalls++; return jsonRes({ access_token: "x" }) }, guardStore: createMemoryGuardStore() },
   )
   const out = await hooks.auth.refresh({ type: "api", key: "k", refresh: "stale" }, {})
   assert.equal(fetchCalls, 0, "已轮换 token 仍被消费（fetch 打了上游）")

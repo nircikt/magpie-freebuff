@@ -11,6 +11,7 @@ import assert from "node:assert/strict"
 import { gunzipSync } from "node:zlib"
 import { FreebuffPlugin } from "../index.mjs"
 import { createMemoryKeyStore } from "../src/device.mjs"
+import { createMemoryGuardStore } from "../src/guard.mjs"
 import { asApiError, CODES } from "../src/errors.mjs"
 
 const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), {
@@ -21,6 +22,7 @@ test("v2 完整协议：目录合并实时价格 + chat 完整签名/gzip/metada
   const seen = []
   const hooks = await FreebuffPlugin({ client: {}, magpie: { cardActions: true } }, {
     deviceKeyStore: createMemoryKeyStore(),
+    guardStore: createMemoryGuardStore(),
     fetch: async (url, init = {}) => {
       const u = String(url)
       const headers = Object.fromEntries(new Headers(init.headers ?? {}))
@@ -117,7 +119,7 @@ test("v2 完整协议：目录合并实时价格 + chat 完整签名/gzip/metada
   assert.match(usage.windows[0].display, /\+15 streak/)
   assert.equal(usage.windows[3].name, "Streak")
   assert.match(usage.windows[3].display, /7d · today active/)
-  assert.equal(usage.actions.length, 1)
+  assert.equal(usage.actions.length, 2)
 
   // 4) checkin 如实返回 already_claimed（todayUsed=true）
   const ck = await hooks.auth.checkin(async () => auth)
@@ -128,6 +130,7 @@ test("strike 熔断：命中 third_party_client_warning 后本地熔断，不再
   let chatCalls = 0
   const hooks = await FreebuffPlugin({ client: {} }, {
     deviceKeyStore: createMemoryKeyStore(),
+    guardStore: createMemoryGuardStore(),
     fetch: async (url) => {
       const u = String(url)
       if (u.endsWith("/freebuff/device-keys")) return json({ keyId: "dk-s" })
@@ -159,6 +162,7 @@ test("freebuff_catalog_stale 自动刷新一次句柄并重试成功", async () 
   let chatCalls = 0
   const hooks = await FreebuffPlugin({ client: {} }, {
     deviceKeyStore: createMemoryKeyStore(),
+    guardStore: createMemoryGuardStore(),
     fetch: async (url, init) => {
       const u = String(url)
       if (u.endsWith("/freebuff/device-keys")) return json({ keyId: "dk-r" })
@@ -189,7 +193,7 @@ test("freebuff_catalog_stale 自动刷新一次句柄并重试成功", async () 
 })
 
 test("未登录 loader 返回 401 且 x-magpie-sign-in=kept，不毒化账号", async () => {
-  const hooks = await FreebuffPlugin({ client: {} }, {})
+  const hooks = await FreebuffPlugin({ client: {} }, { guardStore: createMemoryGuardStore() })
   const loader = await hooks.auth.loader(async () => ({ type: "api", key: "" }))
   const res = await loader.fetch("https://www.codebuff.com/api/v1/chat/completions", { method: "POST", body: "{}" })
   assert.equal(res.status, 401)

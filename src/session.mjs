@@ -6,13 +6,14 @@
 //   - 命中 third_party_client_warning 立刻打开账号级熔断器，绝不自动重试以免累加 strike 封号
 import { createHash, randomUUID } from "node:crypto"
 import { CATALOG_FETCH_HEADER, CATALOG_PROTOCOL_HEADER, CATALOG_PROTOCOL_VERSION, MODEL_HANDLE_PREFIX } from "./catalog.mjs"
+import { guardCodeOf } from "./guard.mjs"
 
 export const SESSION_PATH = "/freebuff/session"
 export const ADMISSION_PATH = "/freebuff/session/admission"
 export const AGENT_RUNS_PATH = "/agent-runs"
 export const CLI_VERSION = "0.2.39"
-export const CLIENT_ENV_DESCRIPTOR =
-  "v1;in=1;out=1;tp=vscode;term=1;ct=1;sz=120x40;ci=0;ssh=0;l=0;p=na;g=na;osc=na;tzo=0;px=none;tls=1;ca=0;cde=none;ctr=na;vm=na;wsl=0"
+// BI4：不再伪造固定终端环境描述符。采不到官方 parity 的真实环境就省略。
+export const CLIENT_ENV_DESCRIPTOR = null
 export const CATALOG_ROOT_AGENT_ID = "base3-free-catalog"
 
 // 经典模型 -> 官方 base3 root agentId 映射（用于无 catalog handle 时的回退）
@@ -87,6 +88,7 @@ export function createSessionManager({
   tokenOf,
   deviceSigner = null,
   now = () => Date.now(),
+  guard = null,
 } = {}) {
   const sessions = new Map()       // `${tokenHash}:${modelKey}` -> { instanceId, model, expiresAt, fetchId }
   const inflightAdmit = new Map()  // `${tokenHash}:${modelKey}` -> Promise
@@ -104,9 +106,20 @@ export function createSessionManager({
       ...getHeaders(),
       ...(authHeadersOf ? authHeadersOf(auth) : {}),
       "x-freebuff-client-version": CLI_VERSION,
-      "x-freebuff-env": CLIENT_ENV_DESCRIPTOR,
       ...(tz ? { "x-fb-timezone": tz } : {}),
     }
+  }
+
+  function guardBlock(token) {
+    const rec = guard?.blocked(token)
+    if (!rec) return null
+    return { ok: false, status: rec.status ?? 403, body: { error: rec.code, message: rec.message }, local: true, retryAfter: null }
+  }
+
+  async function noteGuard(token, status, body) {
+    const code = guardCodeOf(body)
+    if (code && guard) await guard.block(token, { code, status, message: body?.message })
+    return code
   }
 
   async function admit(auth, model, options = {}) {
@@ -116,6 +129,9 @@ export function createSessionManager({
     const tHash = hash(token)
     const wireModel = opts.handle || model
     const cacheKey = `${tHash}:${model}`
+
+    const blocked = guardBlock(token)
+    if (blocked) return blocked
 
     const hit = sessions.get(cacheKey)
     if (hit && now() + SESSION_MARGIN_MS < hit.expiresAt && (!opts.fetchId || !hit.fetchId || hit.fetchId === opts.fetchId)) {
@@ -145,7 +161,11 @@ export function createSessionManager({
       }
       const res = await fetchWithTimeout(fetchImpl, url, { method: "POST", headers }, opts.signal)
       const body = await res.json().catch(() => ({}))
-      if (!res.ok) return { ok: false, status: res.status, body, retryAfter: res.headers?.get?.("retry-after") }
+      if (!res.ok) {
+        await noteGuard(token, res.status, body)
+        return { ok: false, status: res.status, body, retryAfter: res.headers?.get?.("retry-after") }
+      }
+      await noteGuard(token, res.status, body)
       const b = object(body)
       if (b.freebucks || b.accessTier || b.rateLimitsByModel) {
         snapshots.set(tHash, { at: now(), data: b })
@@ -173,6 +193,8 @@ export function createSessionManager({
   async function snapshot(auth, { signal, force = false } = {}) {
     const token = tokenOf(auth)
     if (!token) return null
+    const rec = guard?.blocked(token)
+    if (rec) return { __httpError: rec.status ?? 403, __body: { error: rec.code, message: rec.message }, __local: true }
     const tHash = hash(token)
     const hit = snapshots.get(tHash)
     if (!force && hit && now() - hit.at < SNAPSHOT_TTL_MS) return hit.data
@@ -186,8 +208,13 @@ export function createSessionManager({
         "x-freebuff-include-unused-rate-limits": "1",
       }
       const res = await fetchWithTimeout(fetchImpl, url, { method: "GET", headers }, signal)
-      if (!res.ok) return { __httpError: res.status, __body: await res.json().catch(() => ({})) }
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        await noteGuard(token, res.status, body)
+        return { __httpError: res.status, __body: body }
+      }
       const data = await res.json().catch(() => ({}))
+      await noteGuard(token, res.status, data)
       snapshots.set(tHash, { at: now(), data })
       pruneMap(snapshots)
       return data
@@ -200,6 +227,7 @@ export function createSessionManager({
   async function startAgentRun(auth, modelOrHandle, { signal } = {}) {
     const token = tokenOf(auth)
     if (!token) return null
+    if (guard?.blocked(token)) return null
     const url = `${base}${AGENT_RUNS_PATH}`
     const headers = {
       ...baseHeaders(auth),
@@ -214,14 +242,51 @@ export function createSessionManager({
         ancestorRunIds: [],
       }),
     }, signal)
-    if (!res.ok) return null
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}))
+      await noteGuard(token, res.status, body)
+      return null
+    }
     const body = await res.json().catch(() => ({}))
     return typeof body?.runId === "string" && body.runId ? body.runId : null
+  }
+
+  async function finishAgentRun(auth, runId, { status = "completed", signal } = {}) {
+    const token = tokenOf(auth)
+    if (!token || !runId) return false
+    if (guard?.blocked(token)) return false
+    const url = `${base}${AGENT_RUNS_PATH}`
+    const headers = {
+      ...baseHeaders(auth),
+      "content-type": "application/json",
+    }
+    try {
+      const res = await fetchWithTimeout(fetchImpl, url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          action: "FINISH",
+          runId,
+          status,
+          totalSteps: 1,
+          directCredits: 0,
+          totalCredits: 0,
+        }),
+      }, signal)
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        await noteGuard(token, res.status, body)
+      }
+      return res.ok
+    } catch {
+      return false
+    }
   }
 
   async function release(auth, model, { signal } = {}) {
     const token = tokenOf(auth)
     if (!token) return false
+    if (guard?.blocked(token)) return false
     const tHash = hash(token)
     const cacheKey = `${tHash}:${model}`
     const hit = sessions.get(cacheKey)
@@ -285,5 +350,5 @@ export function createSessionManager({
     if (token) strikeBreakers.delete(hash(token))
   }
 
-  return { admit, snapshot, startAgentRun, release, invalidate, noteStrike, strikeState, clearStrike }
+  return { admit, snapshot, startAgentRun, finishAgentRun, release, invalidate, noteStrike, strikeState, clearStrike }
 }

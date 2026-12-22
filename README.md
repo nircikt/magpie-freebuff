@@ -1,6 +1,6 @@
 # magpie-freebuff
 
-Freebuff reverse-proxy provider plugin for magpie: full 32-model catalog & live Freebucks rates, Ed25519 device signing, multi-session CLI admission, quota/streak readout, and anti-ban strike circuit breaker. **Zero MCP / tool exports. Zero sidebar panel.**
+Freebuff reverse-proxy provider plugin for magpie: full 32-model catalog & live Freebucks rates, Ed25519 device signing, multi-session CLI admission, quota/streak readout, and a fail-closed persistent risk guard. **Zero MCP / tool exports. Zero sidebar panel.**
 
 ## Features
 
@@ -22,14 +22,16 @@ Freebuff reverse-proxy provider plugin for magpie: full 32-model catalog & live 
   - Automatic gzip request compression (>=1024B, signed before gzip, 10-min plain fallback on refusal)
   - Auto refresh once on `freebuff_catalog_stale`, auto cache clear on `session_expired`/`session_superseded`
 - **Anti-ban protection**:
-  - Detects `third_party_client_warning` / `free_mode_cli_required` and immediately trips an account-scoped circuit breaker so retries never burn the 5-strike suspension limit
+  - Detects `third_party_client_warning` / `free_mode_cli_required` / `account_suspended` / `banned` on **every** endpoint and immediately blocks that account on disk; no automatic short cooldown, no upstream polling, no retry after a warning
+  - Refuses to send unsigned chat requests when device registration fails; stable per-account `client_id` / `trace_session_id`; no fabricated terminal environment descriptor; `agent-runs` START and FINISH are paired
+  - `auth.usage`, `auth.checkin`, catalog reads and quota actions check the same guard, so a banned account never keeps hitting upstream through "read-only" paths
 - **Quota & streak**:
   - `auth.usage` reads `GET /api/v1/freebuff/session` + `GET /api/v1/freebuff/streak` in parallel (60s OK / 5s fail cache): Daily Freebucks (+ streak bonus), Wallet, Daily Sessions, Streak days
   - `auth.checkin` honestly reports `todayUsed` without fabricating claims; no auto-writes on surveys or sponsored earn chat
 
 ## Upstream Notice
 
-Freebuff's server-side free-mode completions gate enforces a strict third-party client detector (`third_party_client_warning`, 5 strikes suspend the account). When triggered, this plugin immediately trips a local circuit breaker to protect your account rather than retrying.
+Freebuff's server-side free-mode completions gate enforces a strict third-party client detector and has confirmed that **free mode is only available through official Freebuff clients**. A reverse proxy cannot be made indistinguishable from an official client by header tuning alone. Since v2.1.0 the plugin therefore fails closed: as soon as a warning or suspension is observed, it stops all upstream calls for that account and stores the block in `~/.config/magpie/freebuff-guard.json` (token-hash keys only). The card action `clear_guard` only clears this local guard; it does not lift an upstream ban. Use an official client or the upstream paid API for verifiable chat.
 
 ## Install
 
@@ -44,7 +46,7 @@ magpie provider on freebuff
 ```powershell
 node --test tests/*.test.mjs
 node scripts/check.mjs
-node scripts/verify-release.mjs . v2.0.0 freebuff
+node scripts/verify-release.mjs . v2.1.0 freebuff
 ```
 
 ## Layout
@@ -58,3 +60,4 @@ node scripts/verify-release.mjs . v2.0.0 freebuff
 - `src/relay.mjs` relay, gzip compression, watchdogs, stale-handle retry & error normalization
 - `src/tasks.mjs` Bearer `/api/v1/freebuff/streak` & Cookie `/api/web/earn/summary` (SHA-256 keys)
 - `src/errors.mjs` layered Freebuff error mapping
+- `src/guard.mjs` persistent account risk guard, fail-closed block state and token-hash storage

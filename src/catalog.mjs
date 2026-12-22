@@ -3,6 +3,7 @@
 // 同时维护 O(1) 的 (modelId/key -> opaque handle, fetchId) 句柄解析表供 session / relay 使用。
 import { createHash } from "node:crypto"
 import { MODEL_DEFS, mergeCatalogRow, modelEntry, modelsForProvider, STATIC_BY_ID, STATIC_BY_KEY } from "./provider.mjs"
+import { guardCodeOf } from "./guard.mjs"
 
 export const CATALOG_PROTOCOL_HEADER = "x-freebuff-catalog-protocol"
 export const CATALOG_PROTOCOL_VERSION = "1"
@@ -49,6 +50,7 @@ export function createCatalogReader({
   getHeaders = null,
   deviceSigner = null,
   readLivePrices = null,
+  guard = null,
 } = {}) {
   const cache = new Map()    // hashKey -> { at, expiresAt, models, fetchId, handles, recommendedKey, fallbackKey }
   const failures = new Map() // hashKey -> at
@@ -106,6 +108,7 @@ export function createCatalogReader({
 
   async function load(key, token) {
     const now = Date.now()
+    if (guard?.blocked(token)) return null
     const hit = cache.get(key)
     if (hit && now < hit.expiresAt) return hit
     const failedAt = failures.get(key)
@@ -133,8 +136,17 @@ export function createCatalogReader({
           fetchImpl(endpoint, { headers, signal: ctrl.signal }),
           typeof readLivePrices === "function" ? readLivePrices(token, ctrl.signal).catch(() => null) : Promise.resolve(null),
         ])
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        if (!res.ok) {
+          const text = await res.text().catch(() => "")
+          let body = null
+          try { body = JSON.parse(text) } catch { body = { message: text } }
+          const code = guardCodeOf(body)
+          if (code && guard) await guard.block(token, { code, status: res.status, message: body?.message })
+          throw new Error(`HTTP ${res.status}`)
+        }
         const payload = await res.json()
+        const code = guardCodeOf(payload)
+        if (code && guard) await guard.block(token, { code, status: res.status, message: payload?.message })
         const models = parse ? parse(payload, priceSnap) : defaultParse(payload, priceSnap)
         if (!models || typeof models !== "object" || Object.keys(models).length === 0) {
           throw new Error("empty catalog")

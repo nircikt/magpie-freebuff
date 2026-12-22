@@ -5,6 +5,7 @@ import { createHash } from "node:crypto"
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
+import { guardCodeOf } from "./guard.mjs"
 
 export const DEVICE_KEYS_PATH = "/freebuff/device-keys"
 export const DEVICE_KEY_HEADER = "x-freebuff-device-key"
@@ -76,6 +77,7 @@ export function createDeviceSigner({
   store = createFileKeyStore(),
   client = "cli",
   now = () => Date.now(),
+  guard = null,
 } = {}) {
   let loaded = null
   let loading = null
@@ -126,6 +128,7 @@ export function createDeviceSigner({
     const scope = scopeOf(token)
     const existing = key.record.registrations[scope]
     if (existing) return existing
+    if (guard?.blocked(token)) return null
     const until = retryAfter.get(scope) ?? 0
     if (now() < until) return null
     if (inflightReg.has(scope)) return inflightReg.get(scope)
@@ -146,6 +149,9 @@ export function createDeviceSigner({
           signal: ctrl.signal,
         })
         if (!res.ok) {
+          const body = await res.json().catch(() => ({}))
+          const code = guardCodeOf(body)
+          if (code && guard) await guard.block(token, { code, status: res.status, message: body?.message })
           retryAfter.set(scope, now() + RETRY_BACKOFF_MS)
           return null
         }
@@ -174,6 +180,7 @@ export function createDeviceSigner({
   return {
     async headers(token, { method = "GET", url, body = null, fetchId = null } = {}, { register = true } = {}) {
       if (!token || typeof token !== "string") return {}
+      if (guard?.blocked(token)) return {}
       try {
         const subtle = globalThis.crypto?.subtle
         if (!subtle) return {}

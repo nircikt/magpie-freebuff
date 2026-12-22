@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1.0
+
+- **防封全部落到插件本体（BI1–BI6 复盘）**：
+  - 新增 `src/guard.mjs`：账号级风控护栏落盘到 `~/.config/magpie/freebuff-guard.json`，只存 token 哈希；命中 `third_party_client_warning` / `free_mode_cli_required` / `account_suspended` / `banned` / `account_banned` 后永久停手（无自动短恢复），直到用户显式 `clear_guard`。
+  - 所有上游路径接入护栏：chat、models/catalog、session/admission/snapshot、agent-runs、device-keys 注册、streak/earn-summary、usage、checkin 与刷新动作。封禁后零上游调用，不以只读面冒充可用。
+  - 设备签名 fail-closed：注册失败/护栏命中时直接返回 503 `device_signing_unavailable`，绝不发送无签名 chat。
+  - 元数据去伪造：移除固定 `x-freebuff-env` / `freebuff_client_env`，`client_id` 与 `trace_session_id` 按账号稳定复用；`agent-runs` START/FINISH 成对，流式在收尾时 FINISH。
+  - 新增两个卡片动作：`refresh_quota`、`clear_guard`（明确只清本地护栏，不宣称解除上游封禁）。
+  - 新增 `tests/guard.test.mjs` 的 6 条回归：封禁落盘、全端点零上游、签名 fail-closed、稳定元数据、run 生命周期、手动解除。
+  - 验收边界：上游已确认免费模式仅供官方客户端，本版本不再宣称第三方反代 free chat 「可用」；真实 chat 验收必须由未封禁账号或付费 API 证据完成。
+
 ## 2.0.0
 
 - **重大协议重构（对齐官方 Freebuff CLI 一手源码与活体实测）**：

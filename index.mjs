@@ -15,6 +15,7 @@ import { createRelay } from "./src/relay.mjs"
 import { createCatalogReader } from "./src/catalog.mjs"
 import { createTasks } from "./src/tasks.mjs"
 import { createSessionManager } from "./src/session.mjs"
+import { createGuard } from "./src/guard.mjs"
 import { errorResponse, asApiError } from "./src/errors.mjs"
 
 const VERSION = createRequire(import.meta.url)("./package.json").version
@@ -25,6 +26,7 @@ const API_UA = "ai-sdk/openai-compatible/0.0.0-test/codebuff"
 const TOKEN_TTL_MS = 90 * 24 * 3600_000
 const USAGE_OK_TTL_MS = 60_000
 const USAGE_FAIL_TTL_MS = 5_000
+const USAGE_GUARD_TTL_MS = 10 * 60_000
 const USAGE_TIMEOUT_MS = 10_000
 
 const hashId = (t) => createHash("sha256").update(String(t ?? "")).digest("hex").slice(0, 16)
@@ -34,10 +36,14 @@ export const FreebuffPlugin = async (input, options) => {
   const client = input?.client
   const actionsEnabled = input?.magpie?.cardActions === true
 
+  const guard = createGuard(options?.guardStore ? { store: options.guardStore } : {})
+  await guard.load()
+
   const deviceSigner = createDeviceSigner({
     fetchImpl,
     base: BASE,
     ...(options?.deviceKeyStore ? { store: options.deviceKeyStore } : {}),
+    guard,
   })
 
   const session = createSessionManager({
@@ -47,6 +53,7 @@ export const FreebuffPlugin = async (input, options) => {
     tokenOf,
     deviceSigner,
     getHeaders: () => ({ "user-agent": API_UA }),
+    guard,
   })
 
   const catalog = createCatalogReader({
@@ -54,6 +61,7 @@ export const FreebuffPlugin = async (input, options) => {
     endpoint: `${BASE}/freebuff/models`,
     log,
     deviceSigner,
+    guard,
     getHeaders: () => ({ "user-agent": API_UA }),
     readLivePrices: async (token, signal) => {
       const snap = await session.snapshot({ key: token }, { signal })
@@ -72,12 +80,14 @@ export const FreebuffPlugin = async (input, options) => {
     catalog,
     deviceSigner,
     compressBodies: options?.compressBodies !== false,
+    guard,
   })
 
   const tasks = createTasks({
     fetchImpl,
     authHeadersOf: authHeaders,
     getHeaders: () => ({ "user-agent": API_UA }),
+    guard,
   })
 
   const usageCache = new Map() // hash -> { at, ttl, value }
@@ -88,6 +98,11 @@ export const FreebuffPlugin = async (input, options) => {
       id: "refresh_quota",
       label: "Refresh Quota & Streak",
       labels: { zh: "刷新额度与连击" },
+    },
+    {
+      id: "clear_guard",
+      label: "Clear risk guard (manual only)",
+      labels: { zh: "手动解除风控护栏" },
     },
   ]
 
@@ -101,6 +116,12 @@ export const FreebuffPlugin = async (input, options) => {
     })
 
     const work = (async () => {
+      const guarded = guard.blocked(tokenOf(a))
+      if (guarded) {
+        const out = { error: guarded.message, windows: [], guarded: true }
+        if (actionsEnabled) out.actions = CARD_ACTIONS
+        return out
+      }
       const [snap, streak] = await Promise.all([
         session.snapshot(a, { signal: merged, force: true }),
         tasks.streak(a, { signal: merged }).catch(() => ({ available: false })),
@@ -219,9 +240,10 @@ export const FreebuffPlugin = async (input, options) => {
         return { ...base, fetch: makeRelay(getAuth) }
       },
 
-      async refresh(auth) {
-        if (!auth?.refresh) return
-        return withAccountLock(client, tokenOf(auth), async (stored) => {
+        async refresh(auth) {
+          if (!auth?.refresh) return
+          if (guard.blocked(tokenOf(auth))) return auth
+          return withAccountLock(client, tokenOf(auth), async (stored) => {
           if (stored?.refresh && auth.refresh && stored.refresh !== auth.refresh) return stored
           return dedupeByToken(auth.refresh, async () => {
             const result = await validateSession(auth, { fetchImpl })
@@ -247,7 +269,7 @@ export const FreebuffPlugin = async (input, options) => {
 
         const p = (async () => {
           const out = await readUsageLive(a, opts?.signal)
-          const ttl = out?.error || out?.signIn === "expired" ? USAGE_FAIL_TTL_MS : USAGE_OK_TTL_MS
+          const ttl = out?.guarded ? USAGE_GUARD_TTL_MS : out?.error || out?.signIn === "expired" ? USAGE_FAIL_TTL_MS : USAGE_OK_TTL_MS
           usageCache.set(key, { at: Date.now(), ttl, value: out })
           while (usageCache.size > 64) usageCache.delete(usageCache.keys().next().value)
           return out
@@ -259,6 +281,8 @@ export const FreebuffPlugin = async (input, options) => {
       async checkin(getAuth, _provider, opts = {}) {
         const a = typeof getAuth === "function" ? await getAuth().catch(() => null) : null
         if (!tokenOf(a)) return { outcome: "inactive" }
+        const guarded = guard.blocked(tokenOf(a))
+        if (guarded) return { outcome: "inactive", detail: { guarded: true, message: guarded.message } }
         try {
           const summary = await tasks.summary(a, { signal: opts?.signal, force: true })
           if (summary.streak?.available) {
@@ -276,10 +300,20 @@ export const FreebuffPlugin = async (input, options) => {
 
       ...(actionsEnabled ? {
         async action(getAuth, _provider, { id, signal } = {}) {
-          if (id !== "refresh_quota") return { ok: false, message: `未知操作: ${id}` }
           const a = typeof getAuth === "function" ? await getAuth().catch(() => null) : null
           const token = tokenOf(a)
           if (!token) return { ok: false, message: "请先登录 Freebuff" }
+          if (id === "clear_guard") {
+            const cleared = await guard.clear(token)
+            return {
+              ok: true,
+              message: cleared
+                ? "已清除本地风控护栏；账号封禁由上游解除，需官方客户端或付费 API，本插件不会自动重试。"
+                : "当前账号没有本地风控护栏。",
+            }
+          }
+          if (id !== "refresh_quota") return { ok: false, message: `未知操作: ${id}` }
+          if (guard.blocked(token)) return { ok: false, message: guard.blocked(token).message }
           usageCache.delete(hashId(token))
           catalog.invalidate(token)
           const [usage, summary] = await Promise.all([
@@ -300,6 +334,6 @@ export const FreebuffPlugin = async (input, options) => {
       },
     },
 
-    _internal: { PROVIDER, BASE, VERSION, API_UA, modelsForConfig, modelsForProvider, successOf, failedOf },
+    _internal: { PROVIDER, BASE, VERSION, API_UA, modelsForConfig, modelsForProvider, successOf, failedOf, guard },
   }
 }

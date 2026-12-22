@@ -11,11 +11,12 @@
 //   O9  429 透传上游 Retry-After
 //   V2  完整接入 Freebuff catalog handle 解析、multi-session admission、agent-runs runId、
 //       Ed25519 设备签名、codebuff_metadata、可选 gzip 压缩（先签明文后压缩）与 strike 防封号熔断
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { gzipSync } from "node:zlib"
 import { asApiError, errorResponse, errorResponseOf, retryAfterSeconds, CODES } from "./errors.mjs"
 import { CATALOG_FETCH_HEADER } from "./catalog.mjs"
-import { CLI_VERSION, CLIENT_ENV_DESCRIPTOR } from "./session.mjs"
+import { CLI_VERSION } from "./session.mjs"
+import { guardCodeOf } from "./guard.mjs"
 
 const TTFB_TIMEOUT_MS = 30_000            // 等 headers 的上限（首字节前）
 const IDLE_TIMEOUT_MS = 120_000           // body 两帧真实 data: 之间的最大空闲
@@ -49,7 +50,7 @@ async function sniffBusinessError(res) {
   return repack()
 }
 
-function streamWithWatchdog(res, signal) {
+function streamWithWatchdog(res, signal, onSettled = null) {
   const body = res.body
   if (!body) return res
   const reader = body.getReader()
@@ -70,8 +71,11 @@ function streamWithWatchdog(res, signal) {
   headers.delete("content-encoding")
 
   const cleanup = () => {
+    const done = onSettled
+    onSettled = null
     clearInterval(watchdog)
     if (onAbort) signal?.removeEventListener("abort", onAbort)
+    if (done) done()
   }
   onAbort = () => {
     if (settled) return
@@ -117,8 +121,34 @@ export function createRelay({
   catalog = null,
   deviceSigner = null,
   compressBodies = false,
+  guard = null,
 } = {}) {
   let gzipRefusedUntil = 0
+  const stableIds = new Map() // tokenHash -> { clientId, traceSessionId }
+
+  const tokenHash = (token) => createHash("sha256").update(String(token ?? "")).digest("hex").slice(0, 16)
+
+  function idsFor(token) {
+    const key = tokenHash(token)
+    let ids = stableIds.get(key)
+    if (!ids) {
+      ids = { clientId: randomUUID(), traceSessionId: randomUUID() }
+      stableIds.set(key, ids)
+      while (stableIds.size > 64) stableIds.delete(stableIds.keys().next().value)
+    }
+    return ids
+  }
+
+  async function noteGuard(token, status, payload) {
+    const code = guardCodeOf(payload)
+    if (code && guard) await guard.block(token, { code, status, message: payload?.message })
+    return code
+  }
+
+  async function finishRun(auth, runId, ok) {
+    if (!runId || typeof session?.finishAgentRun !== "function") return
+    await session.finishAgentRun(auth, runId, { status: ok ? "completed" : "error" }).catch(() => false)
+  }
 
   async function rawFetch(url, init, auth, token) {
     const headers = new Headers(init?.headers ?? {})
@@ -193,6 +223,7 @@ export function createRelay({
     }
 
     const instId = admission.instanceId
+    const ids = idsFor(token)
     const nextBodyObj = {
       ...parsed,
       ...(resolved.handle ? { model: resolved.handle } : {}),
@@ -201,11 +232,10 @@ export function createRelay({
           ...existingMeta,
           freebuff_instance_id: instId,
           ...(String(instId).startsWith("cli:") ? { freebuff_multi_session: "1", surface: "cli" } : {}),
-          freebuff_client_env: CLIENT_ENV_DESCRIPTOR,
           run_id: runId,
-          client_id: existingMeta.client_id ?? randomUUID(),
+          client_id: existingMeta.client_id ?? ids.clientId,
           cost_mode: existingMeta.cost_mode ?? "free",
-          trace_session_id: existingMeta.trace_session_id ?? randomUUID(),
+          trace_session_id: existingMeta.trace_session_id ?? ids.traceSessionId,
         },
       } : {}),
     }
@@ -225,6 +255,14 @@ export function createRelay({
         body: plainBody,
         fetchId: resolved.fetchId,
       })
+      if (!Object.keys(sigHeaders).length) {
+        return {
+          ok: false,
+          response: errorResponse(503, "device_signing_unavailable", "Freebuff 设备签名未就绪：已拒绝发送无签名请求", {
+            "x-magpie-sign-in": "kept",
+          }),
+        }
+      }
       for (const [k, v] of Object.entries(sigHeaders)) headers.set(k, v)
     }
 
@@ -240,6 +278,7 @@ export function createRelay({
       ok: true,
       requestedModel,
       plainBody,
+      runId,
       wasGzipped: canGzip,
       outbound: { method: "POST", headers, body: wireBody, signal: request.signal },
     }
@@ -248,6 +287,10 @@ export function createRelay({
   return async function relay(input, init) {
     const auth = await getAuth()
     const token = tokenOf(auth)
+    const guarded = guard?.blocked(token)
+    if (guarded) {
+      return errorResponse(guarded.status ?? 403, guarded.code, guarded.message, { "x-magpie-sign-in": "kept" })
+    }
     let request
     try { request = new Request(input, init) } catch {
       return errorResponse(400, CODES.invalidRequest, "请求无法构造")
@@ -264,7 +307,8 @@ export function createRelay({
     if (isChat && typeof session.strikeState === "function") {
       const tripped = session.strikeState(auth)
       if (tripped) {
-        return errorResponse(403, CODES.thirdPartyBlocked, tripped.message)
+        await guard?.block(token, { code: CODES.thirdPartyBlocked, status: 403, message: tripped.message })
+        return errorResponse(403, CODES.thirdPartyBlocked, tripped.message, { "x-magpie-sign-in": "kept" })
       }
     }
 
@@ -306,8 +350,11 @@ export function createRelay({
         const text = await res.text().catch(() => "")
         let payload
         try { payload = JSON.parse(text) } catch { payload = { message: text } }
+        await noteGuard(token, res.status, payload)
         return errorResponseOf(asApiError(res.status, payload, { retryAfter: retryAfterSeconds(res.headers.get("retry-after")) }))
       }
+      const text = await res.clone().text().catch(() => "")
+      try { await noteGuard(token, res.status, JSON.parse(text)) } catch { /* 非 JSON 目录响应忽略 */ }
       return res
     }
 
@@ -316,6 +363,12 @@ export function createRelay({
       let payload
       try { payload = JSON.parse(text) } catch { payload = { message: text } }
       const apiErr = asApiError(res.status, payload, { retryAfter: retryAfterSeconds(res.headers.get("retry-after")) })
+      await noteGuard(token, res.status, payload)
+      const blockedNow = guard?.blocked(token)
+      if (blockedNow) {
+        await finishRun(auth, chatCtx?.runId, false)
+        return errorResponse(blockedNow.status ?? 403, blockedNow.code, blockedNow.message, { "x-magpie-sign-in": "kept" })
+      }
 
       // 命中第三方客户端警告 -> 立即熔断保护账号
       if (isChat && apiErr.code === CODES.thirdPartyBlocked) {
@@ -333,7 +386,12 @@ export function createRelay({
           const retryRes = await rawFetch(url, refreshed.outbound, auth, token)
           if (retryRes.status === 200) {
             const ct = (retryRes.headers.get("content-type") ?? "").toLowerCase()
-            if (ct.includes("text/event-stream")) return streamWithWatchdog(retryRes, request.signal)
+            if (ct.includes("text/event-stream")) {
+              await finishRun(auth, chatCtx?.runId, false)
+              return streamWithWatchdog(retryRes, request.signal, () => finishRun(auth, refreshed.runId, true))
+            }
+            await finishRun(auth, chatCtx?.runId, false)
+            await finishRun(auth, refreshed.runId, true)
             if (BINARY_CT.test(ct)) return retryRes
             const out = await sniffBusinessError(retryRes)
             return out instanceof Response ? out : errorResponseOf(out)
@@ -341,17 +399,28 @@ export function createRelay({
           const retryText = await retryRes.text().catch(() => "")
           let retryPayload
           try { retryPayload = JSON.parse(retryText) } catch { retryPayload = { message: retryText } }
+          await noteGuard(token, retryRes.status, retryPayload)
+          await finishRun(auth, refreshed.runId, false)
           return errorResponseOf(asApiError(retryRes.status, retryPayload, { retryAfter: retryAfterSeconds(retryRes.headers.get("retry-after")) }))
         }
       }
 
+      await finishRun(auth, chatCtx?.runId, false)
       return errorResponseOf(apiErr)
     }
 
     const ct = (res.headers.get("content-type") ?? "").toLowerCase()
-    if (ct.includes("text/event-stream")) return streamWithWatchdog(res, request.signal)
+    if (ct.includes("text/event-stream")) {
+      return streamWithWatchdog(res, request.signal, () => finishRun(auth, chatCtx?.runId, true))
+    }
     if (BINARY_CT.test(ct)) return res
     const out = await sniffBusinessError(res)
+    if (!(out instanceof Response)) {
+      await noteGuard(token, res.status, { code: out.code, message: out.message })
+      await finishRun(auth, chatCtx?.runId, false)
+    } else {
+      await finishRun(auth, chatCtx?.runId, true)
+    }
     return out instanceof Response ? out : errorResponseOf(out)
   }
 }
